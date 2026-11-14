@@ -650,6 +650,19 @@ def buy_stream(config: BuyConfig):
                 ),
             ),
         )
+    # 回流蹲守场景的错峰：多任务同时启动时相位对齐会齐射请求。
+    # 这里按随机相位（0~间隔）延迟首轮发单，之后各任务以固定周期轮询，
+    # 相位差永久保持。仅蹲守阶段生效（开售 2 分钟内不延迟，避免错过首波）。
+    if request_interval > 0:
+        _now_s = time_service.current_time_ms() / 1000
+        _is_camping = (
+            _sale_start_ts is None or _now_s >= _sale_start_ts + 120
+        )
+        if _is_camping:
+            _stagger = random.uniform(0, request_interval / 1000)
+            logger.info(f"回流蹲守错峰：随机延迟 {_stagger:.1f} 秒后开始发单")
+            time.sleep(_stagger)
+
     while isRunning:
         try:
             request_result: dict | None = None
