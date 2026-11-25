@@ -25,6 +25,7 @@
 from __future__ import annotations
 
 import argparse
+import random
 import subprocess
 import sys
 import time
@@ -127,7 +128,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="B站回流票匿名状态监控")
     parser.add_argument("--project-id", type=int, required=True)
     parser.add_argument("--sku-id", type=int, default=0, help="只盯这个票档；0=监控全部票档")
-    parser.add_argument("--interval", type=int, default=45, help="轮询间隔秒数(默认45)")
+    parser.add_argument("--interval", type=float, default=3.0, help="轮询间隔秒数(默认3,匿名请求不吃账号额度,可放心调低)")
     parser.add_argument(
         "--config-file", default="", help="有票时自动拉起的抢票配置JSON路径"
     )
@@ -154,10 +155,17 @@ def main() -> None:
         try:
             data = fetch_detail(args.project_id)
             consecutive_errors = 0
+        except requests.HTTPError as exc:
+            # 429/5xx：匿名请求的 IP 级限速。指数退避，恢复后自动回到正常节奏。
+            consecutive_errors += 1
+            backoff = min(2.0 * (2 ** consecutive_errors), 120)
+            print(f"[{now}] HTTP {exc.response.status_code if exc.response else '?'} 限流/异常，退避 {backoff:.0f}s")
+            time.sleep(backoff)
+            continue
         except Exception as exc:
             consecutive_errors += 1
-            backoff = min(args.interval * consecutive_errors, 300)
-            print(f"[{now}] 拉取失败({exc})，{backoff}s 后重试")
+            backoff = min(2.0 * (2 ** consecutive_errors), 300)
+            print(f"[{now}] 拉取失败({exc})，{backoff:.0f}s 后重试")
             time.sleep(backoff)
             continue
 
@@ -194,7 +202,9 @@ def main() -> None:
 
             prev_status[sku_id] = (text, available)
 
-        time.sleep(args.interval)
+        # 秒级轮询 + 随机抖动：匿名请求不吃账号额度，可以放心拉高频率；
+        # 抖动避免固定周期形成规律性流量特征。
+        time.sleep(args.interval + random.uniform(0, args.interval * 0.3))
 
 
 if __name__ == "__main__":
