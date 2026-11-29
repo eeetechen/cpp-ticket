@@ -27,7 +27,7 @@ from util.proxy.ProxyBackoff import ProxyBackoff
 from util.proxy.ProxyApiProvider import fetch_proxy_api
 from util.proxy.ProxyManager import ProxyManager
 from util.notifer.RandomMessages import get_random_fail_message
-from util import time_service
+from util import ticket_sync, time_service
 from util.ErrorCodes import ErrorCodes
 from util.h2client.constants import H2CLIENT_CONNECTIONS_PER_SOURCE_IP
 from task.buy_helpers import (
@@ -631,12 +631,19 @@ def buy_stream(config: BuyConfig):
     _fast_interval_ms = max(
         1, int(getattr(config, "fast_phase_interval", 0) or request_interval)
     )
+    max_tickets = max(0, int(config.max_tickets or 0))
+    camping_timeout_minutes = max(0.0, float(config.camping_timeout_minutes or 0))
+    # 冲突组:同项目 + 同一天 的所有票档互斥(抢到任意一张,该组全部停止)
+    group_key = ticket_sync.conflict_group_key(
+        tickets_info.get("project_id"), tickets_info.get("sale_start", "")
+    )
     _camping_logged = False
+    _camping_entered_ts: float | None = None
     _strike_mode = False
 
     def _is_camping_phase() -> bool:
         """判断当前是否已进入蹲余票阶段(开售 N 分钟后)。"""
-        nonlocal _camping_logged
+        nonlocal _camping_logged, _camping_entered_ts
         if _sale_start_ts is None:
             return False
         camping = (
@@ -644,6 +651,7 @@ def buy_stream(config: BuyConfig):
         )
         if camping and not _camping_logged:
             _camping_logged = True
+            _camping_entered_ts = time_service.current_time_ms() / 1000
             logger.info(
                 "开售 {} 分钟未抢到,自动进入蹲余票模式:"
                 "停止登录态请求,匿名监控余量变化(间隔 {}ms),发现余量立即全速开抢",
@@ -727,6 +735,38 @@ def buy_stream(config: BuyConfig):
             time.sleep(_stagger)
 
     while isRunning:
+        # 全局协同检查:同场次互斥 / 总数上限 / 蹲守超时 → 任务优雅退出
+        wins_today = ticket_sync.load_wins_today()
+        if any(w.get("group_key") == group_key for w in wins_today):
+            logger.info(
+                "冲突组 {} 已抢到 {} 张(本任务同场次其他档位无需再蹲),自动退出",
+                group_key,
+                len(wins_today),
+            )
+            return
+        if max_tickets > 0 and len(wins_today) >= max_tickets:
+            logger.info(
+                "今日已累计抢到 {} 张,达到配置的总数上限 {},本任务自动退出",
+                len(wins_today),
+                max_tickets,
+            )
+            return
+        if (
+            _is_camping_phase()
+            and camping_timeout_minutes > 0
+            and _camping_entered_ts is not None
+        ):
+            elapsed_min = (
+                time_service.current_time_ms() / 1000 - _camping_entered_ts
+            ) / 60
+            if elapsed_min >= camping_timeout_minutes:
+                logger.info(
+                    "蹲守已持续 {:.0f} 分钟未蹲到余量,达到配置的上限 {} 分钟,自动结束",
+                    elapsed_min,
+                    camping_timeout_minutes,
+                )
+                return
+
         # 蹲余票阶段:匿名监控余量,发现余量才转入登录态开抢。
         # 每轮外层循环做一次匿名状态查询;无余量则按蹲票间隔等待。
         if _is_camping_phase() and not _strike_mode:
@@ -744,6 +784,12 @@ def buy_stream(config: BuyConfig):
                 )
                 time.sleep(camping_interval_ms / 1000)
                 continue
+            # 触发开抢前再复查一次全局协同(其他任务可能刚刚抢到)
+            wins_now = ticket_sync.load_wins_today()
+            if any(w.get("group_key") == group_key for w in wins_now) or (
+                max_tickets > 0 and len(wins_now) >= max_tickets
+            ):
+                continue  # 下一轮顶部检查会优雅退出
             _strike_mode = True
             logger.info("蹲余票监控发现余量!立即转入全速抢票")
         try:
@@ -859,6 +905,20 @@ def buy_stream(config: BuyConfig):
                         retry_outcome.set_response(err, ret)
                         _request.handle_100001(err)
                         if _is_create_success(ret, err):
+                            ticket_sync.record_win(
+                                {
+                                    "group_key": group_key,
+                                    "project_id": tickets_info.get("project_id"),
+                                    "sku_id": tickets_info.get("sku_id"),
+                                    "detail": tickets_info.get("detail", ""),
+                                    "username": tickets_info.get("username", ""),
+                                }
+                            )
+                            logger.info(
+                                "已记录抢票结果到共享状态(冲突组 {}),"
+                                "同组其他任务将自动退出",
+                                group_key,
+                            )
                             yield emit(
                                 "success",
                                 "创建订单成功",

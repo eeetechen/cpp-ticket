@@ -200,6 +200,26 @@ class BuyConfig(BasicConfig):
     )
     """全速抢票阶段的下单请求间隔（毫秒）。"""
 
+    max_tickets: int = config_field(
+        0,
+        env="BTB_MAX_TICKETS",
+        runtime="max_tickets",
+        db="maxTickets",
+        cli="--max-tickets",
+        cast=int,
+    )
+    """本次最多抢到多少张(所有任务合计);0 表示不限制。"""
+
+    camping_timeout_minutes: float = config_field(
+        0.0,
+        env="BTB_CAMPING_TIMEOUT_MINUTES",
+        runtime="camping_timeout_minutes",
+        db="campingTimeoutMinutes",
+        cli="--camping-timeout-minutes",
+        cast=float,
+    )
+    """蹲余票模式最长持续分钟数,超时自动结束;0 表示不限。"""
+
     wait_for_buy_button: bool = config_field(
         False,
         env="BTB_WAIT_FOR_BUY_BUTTON",

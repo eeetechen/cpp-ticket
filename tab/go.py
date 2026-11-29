@@ -235,6 +235,26 @@ def go_start_tab():
                 step=1,
                 info="全速抢票阶段的下单请求间隔。留空则沿用「抢票间隔」。",
             )
+            max_tickets_ui = gr.Number(
+                label="总共抢票数量上限（张）",
+                value=None,
+                minimum=0,
+                step=1,
+                info=(
+                    "所有任务合计最多抢到多少张，抢够自动停止其余任务。"
+                    "0 或留空 = 不限制。"
+                ),
+            )
+            camping_timeout_minutes_ui = gr.Number(
+                label="蹲守时间上限（分钟）",
+                value=None,
+                minimum=0,
+                step=10,
+                info=(
+                    "蹲余票模式最长持续分钟数，超时自动结束全部蹲守。"
+                    "0 或留空 = 不限制。"
+                ),
+            )
             camping_interval_ui = gr.Number(
                 label="蹲余票监控间隔（毫秒）",
                 value=10000,
@@ -346,6 +366,8 @@ def go_start_tab():
         fast_phase_minutes=None,
         fast_phase_interval=None,
         camping_interval=None,
+        max_tickets=None,
+        camping_timeout_minutes=None,
     ):
         if not files:
             gr.Warning("未提交抢票配置。")
@@ -391,6 +413,26 @@ def go_start_tab():
         if camping_interval_v is not None:
             ConfigDB.insert("campingInterval", camping_interval_v)
 
+        try:
+            max_tickets_v = (
+                max(0, int(max_tickets)) if max_tickets not in (None, "") else None
+            )
+        except (TypeError, ValueError):
+            max_tickets_v = None
+        if max_tickets_v is not None:
+            ConfigDB.insert("maxTickets", max_tickets_v)
+
+        try:
+            camping_timeout_v = (
+                max(0.0, float(camping_timeout_minutes))
+                if camping_timeout_minutes not in (None, "")
+                else None
+            )
+        except (TypeError, ValueError):
+            camping_timeout_v = None
+        if camping_timeout_v is not None:
+            ConfigDB.insert("campingTimeoutMinutes", camping_timeout_v)
+
         https_proxys = ConfigDB.get("https_proxy") or ""
         include_direct_proxy = ConfigDB.get_as_bool("proxyIncludeDirect", True)
         https_proxy_list = _build_task_proxy_list(
@@ -415,6 +457,10 @@ def go_start_tab():
             dual_phase_overrides["fast_phase_interval"] = fast_phase_interval_v
         if camping_interval_v is not None:
             dual_phase_overrides["camping_interval"] = camping_interval_v
+        if max_tickets_v is not None:
+            dual_phase_overrides["max_tickets"] = max_tickets_v
+        if camping_timeout_v is not None:
+            dual_phase_overrides["camping_timeout_minutes"] = camping_timeout_v
         if dual_phase_overrides:
             buy_config = buy_config.with_overrides(**dual_phase_overrides)
         proxy_assignment_strategy = str(
@@ -600,6 +646,8 @@ def go_start_tab():
             fast_phase_minutes_ui,
             fast_phase_interval_ui,
             camping_interval_ui,
+            max_tickets_ui,
+            camping_timeout_minutes_ui,
         ],
         outputs=task_panel,
     ).then(
