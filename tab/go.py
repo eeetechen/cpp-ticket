@@ -219,7 +219,7 @@ def go_start_tab():
         with gr.Row(elem_classes="btb-inline-actions !justify-end"):
             fast_phase_minutes_ui = gr.Number(
                 label="全速抢票阶段时长（分钟）",
-                value=None,
+                value=3,
                 minimum=0,
                 step=1,
                 info=(
@@ -230,19 +230,19 @@ def go_start_tab():
             )
             fast_phase_interval_ui = gr.Number(
                 label="全速阶段请求间隔（毫秒）",
-                value=None,
+                value=1000,
                 minimum=1,
                 step=1,
                 info="全速抢票阶段的下单请求间隔。留空则沿用「抢票间隔」。",
             )
             camping_interval_ui = gr.Number(
                 label="蹲余票监控间隔（毫秒）",
-                value=None,
+                value=10000,
                 minimum=1000,
                 step=500,
                 info=(
                     "蹲余票模式下匿名监控余量的间隔。匿名查询不消耗账号频率信用，"
-                    "可放心设置 3000~10000。留空使用高级设置默认值（10000）。"
+                    "可放心设置 1000~10000。默认 10000。"
                 ),
             )
 
