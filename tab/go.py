@@ -218,13 +218,15 @@ def _fast_phase_task_names(files) -> list[str]:
 
 
 def _save_fast_phase_tasks(value):
-    """用户手动勾选/取消时,保存选择(页面刷新后可恢复)。"""
+    """用户手动勾选/取消时,保存选择(页面刷新后可恢复)。
+
+    注意:不要回写组件值,否则会触发 change 事件形成无限刷新循环。
+    """
     names = _fast_phase_task_names(_get_session_upload_files())
     kept = [n for n in (value or []) if n in names] or [
         n for n in names if n in (ConfigDB.get("fastPhaseTasks") or [])
     ]
     ConfigDB.insert("fastPhaseTasks", kept)
-    return gr.update(value=kept)
 
 
 def _update_fast_phase_tasks(files):
@@ -659,7 +661,7 @@ def go_start_tab():
     fast_phase_tasks_ui.change(
         fn=_save_fast_phase_tasks,
         inputs=fast_phase_tasks_ui,
-        outputs=fast_phase_tasks_ui,
+        outputs=None,
     )
     upload_ui.change(
         fn=_update_fast_phase_tasks,
