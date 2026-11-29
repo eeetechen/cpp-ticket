@@ -627,10 +627,6 @@ def buy_stream(config: BuyConfig):
     camping_interval_ms = max(
         1000, int(config.camping_interval)
     )
-    # 快刷阶段的下单间隔:独立于蹲票间隔,默认回落到普通抢票间隔
-    _fast_interval_ms = max(
-        1, int(getattr(config, "fast_phase_interval", 0) or request_interval)
-    )
     max_tickets = max(0, int(config.max_tickets or 0))
     camping_timeout_minutes = max(0.0, float(config.camping_timeout_minutes or 0))
     # 冲突组:同项目 + 同场次(screen_id) 的所有票档互斥
@@ -837,7 +833,7 @@ def buy_stream(config: BuyConfig):
                 # 蹲余票触发开抢后同样走 300ms 快节奏，确保余量出现时尽快锁单。
                 _now_s = time_service.current_time_ms() / 1000
                 if _sale_start_ts is None or _now_s >= _sale_start_ts - 5:
-                    time.sleep(max(_fast_interval_ms, 200) / 1000)
+                    time.sleep(max(request_interval, 200) / 1000)
                 else:
                     time.sleep(max(request_interval, 1000) / 1000)
                 continue
@@ -1048,9 +1044,8 @@ def buy_stream(config: BuyConfig):
                         # 加入 0~1 秒随机抖动：多任务同刻启动时会齐射请求，
                         # 抖动让各任务相位错开，请求均匀铺满间隔窗口。
                         # 注:蹲余票阶段的等待在循环顶部完成,这里始终是快节奏
-                        # (使用快刷间隔 fast_phase_interval)。
                         time.sleep(
-                            (_fast_interval_ms + random.uniform(0, 1000)) / 1000
+                            (request_interval + random.uniform(0, 1000)) / 1000
                         )
 
                 if (

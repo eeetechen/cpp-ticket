@@ -311,13 +311,6 @@ def go_start_tab():
                     "留空使用高级设置默认值（3 分钟）。"
                 ),
             )
-            fast_phase_interval_ui = gr.Number(
-                label="全速阶段请求间隔（毫秒）",
-                value=1000,
-                minimum=1,
-                step=1,
-                info="全速抢票阶段的下单请求间隔。留空则沿用「抢票间隔」。",
-            )
             max_tickets_ui = gr.Number(
                 label="总共抢票数量上限（张）",
                 value=2,
@@ -468,7 +461,6 @@ def go_start_tab():
         time_start,
         interval,
         fast_phase_minutes=None,
-        fast_phase_interval=None,
         camping_interval=None,
         max_tickets=None,
         camping_timeout_minutes=None,
@@ -495,17 +487,6 @@ def go_start_tab():
             fast_phase_minutes_v = None
         if fast_phase_minutes_v is not None:
             ConfigDB.insert("fastPhaseMinutes", fast_phase_minutes_v)
-
-        try:
-            fast_phase_interval_v = (
-                max(1, int(fast_phase_interval))
-                if fast_phase_interval not in (None, "")
-                else None
-            )
-        except (TypeError, ValueError):
-            fast_phase_interval_v = None
-        if fast_phase_interval_v is not None:
-            ConfigDB.insert("fastPhaseInterval", fast_phase_interval_v)
 
         try:
             camping_interval_v = (
@@ -566,8 +547,6 @@ def go_start_tab():
         dual_phase_overrides: dict = {}
         if fast_phase_minutes_v is not None:
             dual_phase_overrides["fast_phase_minutes"] = fast_phase_minutes_v
-        if fast_phase_interval_v is not None:
-            dual_phase_overrides["fast_phase_interval"] = fast_phase_interval_v
         if camping_interval_v is not None:
             dual_phase_overrides["camping_interval"] = camping_interval_v
         if max_tickets_v is not None:
@@ -777,7 +756,6 @@ def go_start_tab():
             _time_tmp,
             interval_ui,
             fast_phase_minutes_ui,
-            fast_phase_interval_ui,
             camping_interval_ui,
             max_tickets_ui,
             camping_timeout_minutes_ui,
