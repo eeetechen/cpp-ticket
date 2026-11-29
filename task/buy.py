@@ -15,6 +15,7 @@ import shutil
 import qrcode
 from loguru import logger
 
+import requests
 from requests import HTTPError, RequestException
 from cptoken import (
     generate_browser_window_state,
