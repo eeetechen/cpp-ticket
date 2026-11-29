@@ -633,9 +633,10 @@ def buy_stream(config: BuyConfig):
     )
     max_tickets = max(0, int(config.max_tickets or 0))
     camping_timeout_minutes = max(0.0, float(config.camping_timeout_minutes or 0))
-    # 冲突组:同项目 + 同一天 的所有票档互斥(抢到任意一张,该组全部停止)
+    # 冲突组:同项目 + 同场次(screen_id) 的所有票档互斥
+    # (同场次 = 同日期+同开场时间;抢到任意一张,该场次全部停止)
     group_key = ticket_sync.conflict_group_key(
-        tickets_info.get("project_id"), tickets_info.get("sale_start", "")
+        tickets_info.get("project_id"), tickets_info.get("screen_id", "")
     )
     _camping_logged = False
     _camping_entered_ts: float | None = None

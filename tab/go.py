@@ -170,7 +170,7 @@ def _build_conflict_group_preview(files) -> str:
         except (OSError, ValueError):
             continue
         key = ticket_sync.conflict_group_key(
-            cfg.get("project_id"), cfg.get("sale_start", "")
+            cfg.get("project_id"), cfg.get("screen_id", "")
         )
         groups.setdefault(key, []).append(cfg)
 

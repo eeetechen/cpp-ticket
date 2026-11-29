@@ -369,7 +369,7 @@ def _conflict_group_summary_html() -> str:
         if not config:
             continue
         key = ticket_sync.conflict_group_key(
-            config.get("project_id"), config.get("sale_start", "")
+            config.get("project_id"), config.get("screen_id", "")
         )
         locked = any(w.get("group_key") == key for w in wins)
         desc = str(config.get("detail", ""))[:40]

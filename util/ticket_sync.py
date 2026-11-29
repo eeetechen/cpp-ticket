@@ -55,11 +55,10 @@ def record_win(record: dict) -> dict:
     return entry
 
 
-def conflict_group_key(project_id, sale_start: str | None) -> str:
-    """冲突组 = 同项目 + 同一场次(开售时间的日期+时间都相同)。
+def conflict_group_key(project_id, screen_id) -> str:
+    """冲突组 = 同项目 + 同一场次(场次ID)。
 
-    例:同项目下「11-27 18:00」与「11-27 14:00」是两个不同场次,互不冲突;
-    而同一场次的内场/看台/普通/快速票共享一个组,任一抢到即整组锁定。
+    同一场次(同一日期+同一开场时间)的所有档位共享一个场次ID,
+    组内任一档位抢到即整组锁定;不同场次互不冲突,可分别蹲守。
     """
-    session_key = (sale_start or "").strip()[:16] or "unknown"
-    return f"{project_id}:{session_key}"
+    return f"{project_id}:{screen_id or 'unknown'}"
