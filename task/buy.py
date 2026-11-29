@@ -1,3 +1,4 @@
+import glob
 import json
 import os
 import random
@@ -27,7 +28,7 @@ from util.proxy.ProxyBackoff import ProxyBackoff
 from util.proxy.ProxyApiProvider import fetch_proxy_api
 from util.proxy.ProxyManager import ProxyManager
 from util.notifer.RandomMessages import get_random_fail_message
-from util import ticket_sync, time_service
+from util import EXE_PATH, ticket_sync, time_service
 from util.ErrorCodes import ErrorCodes
 from util.h2client.constants import H2CLIENT_CONNECTIONS_PER_SOURCE_IP
 from task.buy_helpers import (
@@ -637,6 +638,8 @@ def buy_stream(config: BuyConfig):
     _camping_logged = False
     _camping_entered_ts: float | None = None
     _strike_mode = False
+    _sibling_cache: dict[int, str] | None = None
+    _launched_camping_groups: set[str] = set()
 
     def _is_camping_phase() -> bool:
         """判断当前是否已进入蹲余票阶段(开售 N 分钟后,或蹲守专用任务)。"""
@@ -662,9 +665,8 @@ def buy_stream(config: BuyConfig):
             )
         return camping
 
-    def _anonymous_stock_available() -> bool:
-        """匿名查询本项目目标 sku 是否处于「有票」状态(不带任何 cookies)。"""
-        sku_id = int(tickets_info["sku_id"])
+    def _anonymous_stock_map() -> dict[int, bool]:
+        """匿名查询本项目全部档位的「有票」状态(不带任何 cookies)。"""
         response = requests.get(
             "https://show.bilibili.com/api/ticket/project/getV2",
             params={
@@ -681,14 +683,52 @@ def buy_stream(config: BuyConfig):
             },
             timeout=10,
         )
+        result: dict[int, bool] = {}
         data = response.json().get("data", {})
         for screen in data.get("screen_list", []) or []:
             for ticket in screen.get("ticket_list", []) or []:
-                if ticket.get("id") == sku_id:
-                    if ticket.get("sale_flag_number") == 6:  # 库存紧张
-                        return True
-                    return bool(ticket.get("clickable"))
-        return False
+                sku = ticket.get("id")
+                if sku is None:
+                    continue
+                result[int(sku)] = (
+                    ticket.get("sale_flag_number") == 6 or bool(ticket.get("clickable"))
+                )
+        return result
+
+    def _anonymous_stock_available() -> bool:
+        own_sku = int(tickets_info["sku_id"])
+        return _anonymous_stock_map().get(own_sku, False)
+
+    def _sibling_sale_start(config_path: str) -> str:
+        try:
+            with open(config_path, "r", encoding="utf-8") as handle:
+                return str(json.load(handle).get("sale_start", ""))
+        except (OSError, ValueError):
+            return ""
+
+    def _sibling_configs() -> dict[int, str]:
+        """同项目的其他档位配置:sku → 配置文件路径(用于蹲守阶段放开档位)。"""
+        nonlocal _sibling_cache
+        if _sibling_cache is not None:
+            return _sibling_cache
+        result: dict[int, str] = {}
+        own_sku = int(tickets_info["sku_id"])
+        project_id = int(tickets_info["project_id"])
+        tmp_dir = os.path.join(EXE_PATH, "tmp")
+        for path in glob.glob(os.path.join(tmp_dir, "*.json")):
+            try:
+                with open(path, "r", encoding="utf-8") as handle:
+                    cfg = json.load(handle)
+            except (OSError, ValueError):
+                continue
+            sku = cfg.get("sku_id")
+            if not sku or int(sku) == own_sku:
+                continue
+            if int(cfg.get("project_id", 0)) != project_id:
+                continue
+            result[int(sku)] = path
+        _sibling_cache = result
+        return result
 
     for wait_state in _wait_until_start(
         config.time_start,
@@ -769,31 +809,68 @@ def buy_stream(config: BuyConfig):
                 )
                 return
 
-        # 蹲余票阶段:匿名监控余量,发现余量才转入登录态开抢。
-        # 每轮外层循环做一次匿名状态查询;无余量则按蹲票间隔等待。
+        # 蹲余票阶段:匿名监控本项目所有档位的余量。
+        # 本档位有票 → 自己全速开抢;其他档位有票 → 自动拉起对应配置的抢票任务
+        # (放开档位限制:蹲守阶段哪个档位有余量就抢哪个,不受快刷勾选限制)。
         if _is_camping_phase() and not _strike_mode:
             try:
-                stock_ok = _anonymous_stock_available()
+                stock_map = _anonymous_stock_map()
             except Exception as exc:
                 logger.warning("蹲余票监控拉取失败(忽略,稍后重试): {}", exc)
                 time.sleep(camping_interval_ms / 1000)
                 continue
-            if not stock_ok:
-                yield emit(
-                    "status",
-                    f"蹲余票监控中: 匿名查询余量(间隔 {camping_interval_ms}ms),"
-                    "发现余量立即自动开抢",
-                )
-                time.sleep(camping_interval_ms / 1000)
-                continue
-            # 触发开抢前再复查一次全局协同(其他任务可能刚刚抢到)
-            wins_now = ticket_sync.load_wins_today()
-            if any(w.get("group_key") == group_key for w in wins_now) or (
-                max_tickets > 0 and len(wins_now) >= max_tickets
-            ):
-                continue  # 下一轮顶部检查会优雅退出
-            _strike_mode = True
-            logger.info("蹲余票监控发现余量!立即转入全速抢票")
+
+            own_sku = int(tickets_info["sku_id"])
+            own_available = stock_map.get(own_sku, False)
+
+            if not own_available:
+                # 本档位无票:检查同项目其他档位,有票则拉起对应配置(每场次一次)
+                siblings = _sibling_configs()
+                wins_now = ticket_sync.load_wins_today()
+                won_groups = {w.get("group_key") for w in wins_now}
+                total_ok = not (max_tickets > 0 and len(wins_now) >= max_tickets)
+                launched_sku = None
+                for sibling_sku, config_path in siblings.items():
+                    if not stock_map.get(sibling_sku):
+                        continue
+                    sgroup = ticket_sync.conflict_group_key(
+                        tickets_info.get("project_id"),
+                        _sibling_sale_start(config_path),
+                    )
+                    if sgroup in won_groups or sgroup in _launched_camping_groups:
+                        continue
+                    if not total_ok:
+                        break
+                    # 拉起对应配置的抢票任务(带登录态,立即开抢)
+                    launched_sku = sibling_sku
+                    _launched_camping_groups.add(sgroup)
+                    logger.info(
+                        "蹲余票发现其他档位有余量: sku {} → 自动拉起对应配置抢票",
+                        sibling_sku,
+                    )
+                    subprocess.Popen(
+                        [
+                            sys.executable,
+                            "main.py",
+                            "buy",
+                            "--config-file",
+                            config_path,
+                            "--interval",
+                            str(max(1000, camping_interval_ms // 3)),
+                        ],
+                        cwd=EXE_PATH,
+                    )
+                    break
+
+            if own_available:
+                # 触发开抢前再复查一次全局协同(其他任务可能刚刚抢到)
+                wins_now = ticket_sync.load_wins_today()
+                if any(w.get("group_key") == group_key for w in wins_now) or (
+                    max_tickets > 0 and len(wins_now) >= max_tickets
+                ):
+                    continue  # 下一轮顶部检查会优雅退出
+                _strike_mode = True
+                logger.info("蹲余票监控发现余量!立即转入全速抢票")
         try:
             request_result: dict | None = None
             ticket_collection_t = time_service.current_time_ms()
