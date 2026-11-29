@@ -361,9 +361,9 @@ def go_start_tab():
             choices=[],
             value=_load_fast_phase_tasks,
             info=(
-                "勾选的配置在开售时参与全速抢票（建议只勾 1~2 个最想要的）；"
-                "未勾选的配置开售时不发登录态请求，直接匿名蹲余量，"
-                "发现余量立即自动开抢。上传配置后自动列出。"
+                "点开始后只会启动这里勾选的配置（建议只勾 1~2 个最想要的）；"
+                "未勾选的配置不启动任务，蹲守阶段会匿名监控它们的余量，"
+                "发现余量时自动用对应配置拉起抢票。上传配置后自动列出。"
             ),
         )
 
@@ -521,6 +521,18 @@ def go_start_tab():
             if f not in (None, "")
         ]
         fast_phase_task_set = set(fast_phase_tasks)
+
+        # 只启动勾选的配置;未勾选的不启动任务
+        # (蹲守阶段由勾选任务的「档位放开」逻辑自动覆盖其余票档)
+        files = [
+            f
+            for f in files
+            if os.path.basename(f if isinstance(f, str) else getattr(f, "name", ""))
+            in fast_phase_task_set
+        ]
+        if not files:
+            gr.Warning("未勾选任何快刷配置,没有任务被启动。")
+            return gr.update(visible=False)
 
         try:
             max_tickets_v = (
