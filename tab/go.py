@@ -199,12 +199,12 @@ def _build_conflict_group_preview(files) -> str:
                 f"（{html.escape(str(cfg.get('username', '')))}）</div>"
             )
     lines.append("</div>")
-    html = "".join(lines)
+    preview_html = "".join(lines)
     global _last_conflict_preview
-    if html == _last_conflict_preview:
+    if preview_html == _last_conflict_preview:
         return gr.skip()
-    _last_conflict_preview = html
-    return html
+    _last_conflict_preview = preview_html
+    return preview_html
 
 
 @runtime_state_reader(GO_UPLOADED_FILES_STATE_KEY, kind="path_list")
