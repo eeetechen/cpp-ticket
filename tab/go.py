@@ -186,7 +186,9 @@ def _build_conflict_group_preview(files) -> str:
             detail = str(cfg.get("detail", ""))
             parts = [p for p in detail.split(" - ") if p]
             tier = parts[1] if len(parts) > 2 else (parts[0] if parts else "")
-            price = cfg.get("price", 0) / 100
+            # 配置里价格存在 pay_money(分)=单价×张数,换算回单张价格
+            count = max(1, int(cfg.get("count", 1) or 1))
+            price = int(cfg.get("pay_money", 0) or 0) / 100 / count
             lines.append(
                 f"<div style='padding-left:16px'>"
                 f"{html.escape(tier)} ¥{price:g}"
@@ -196,14 +198,42 @@ def _build_conflict_group_preview(files) -> str:
     return "".join(lines)
 
 
-def _update_fast_phase_tasks(files):
-    """上传配置后,把文件名列表填充进快刷阶段勾选框(默认勾选前2个)。"""
-    names = [
+@runtime_state_reader(GO_UPLOADED_FILES_STATE_KEY, kind="path_list")
+def _load_fast_phase_tasks():
+    """页面加载/刷新时:恢复上次勾选(仅保留仍存在的文件)。"""
+    names = _fast_phase_task_names(_get_session_upload_files())
+    saved = ConfigDB.get("fastPhaseTasks") or []
+    value = [n for n in names if n in saved]
+    if not value and names:
+        value = names[:2]
+    return gr.update(choices=names, value=value)
+
+
+def _fast_phase_task_names(files) -> list[str]:
+    return [
         os.path.basename(f if isinstance(f, str) else getattr(f, "name", ""))
         for f in files or []
+        if (f if isinstance(f, str) else getattr(f, "name", ""))
     ]
-    names = [n for n in names if n]
-    return gr.update(choices=names, value=names[:2])
+
+
+def _save_fast_phase_tasks(value):
+    """用户手动勾选/取消时,保存选择(页面刷新后可恢复)。"""
+    names = _fast_phase_task_names(_get_session_upload_files())
+    kept = [n for n in (value or []) if n in names] or [
+        n for n in names if n in (ConfigDB.get("fastPhaseTasks") or [])
+    ]
+    ConfigDB.insert("fastPhaseTasks", kept)
+    return gr.update(value=kept)
+
+
+def _update_fast_phase_tasks(files):
+    """上传配置后,把文件名列表填充进快刷阶段勾选框(默认勾选前2个)。"""
+    names = _fast_phase_task_names(files)
+    saved = ConfigDB.get("fastPhaseTasks") or []
+    value = [n for n in names if n in saved] or names[:2]
+    ConfigDB.insert("fastPhaseTasks", value)
+    return gr.update(choices=names, value=value)
 
 
 def go_start_tab():
@@ -320,7 +350,7 @@ def go_start_tab():
         fast_phase_tasks_ui = gr.CheckboxGroup(
             label="快刷阶段参与的配置（未勾选 = 仅蹲守余量）",
             choices=[],
-            value=[],
+            value=_load_fast_phase_tasks,
             info=(
                 "勾选的配置在开售时参与全速抢票（建议只勾 1~2 个最想要的）；"
                 "未勾选的配置开售时不发登录态请求，直接匿名蹲余量，"
@@ -626,6 +656,11 @@ def go_start_tab():
 
     upload_ui.upload(fn=upload, inputs=upload_ui, outputs=ticket_ui)
     upload_ui.change(fn=sync_uploaded_files, inputs=upload_ui, outputs=None)
+    fast_phase_tasks_ui.change(
+        fn=_save_fast_phase_tasks,
+        inputs=fast_phase_tasks_ui,
+        outputs=fast_phase_tasks_ui,
+    )
     upload_ui.change(
         fn=_update_fast_phase_tasks,
         inputs=upload_ui,
