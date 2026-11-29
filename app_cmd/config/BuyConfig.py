@@ -40,7 +40,7 @@ class BuyConfig(BasicConfig):
     """Scheduled start time, for example 2026-06-18T20:00:00."""
 
     interval: int | None = config_field(
-        1000,
+        5000,
         env="BTB_INTERVAL",
         runtime="interval",
         db="requestInterval",

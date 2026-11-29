@@ -308,7 +308,7 @@ def go_start_tab():
         with gr.Row(elem_classes="btb-inline-actions !justify-end"):
             interval_ui = gr.Number(
                 label="抢票间隔",
-                value=None,
+                value=5000,
                 minimum=1,
                 info="快刷阶段的下单请求间隔（单位：毫秒）",
             )
