@@ -334,6 +334,61 @@ def sync_task_statuses() -> list:
     return GlobalStatusInstance.get_task_logs()
 
 
+
+def _conflict_group_summary_html() -> str:
+    """汇总冲突组状态:今日抢到记录 + 各组蹲守任务,渲染为 HTML 卡片。"""
+    try:
+        from util import TEMP_PATH, ticket_sync
+    except ImportError:
+        return ""
+    wins = ticket_sync.load_wins_today()
+    rows: dict[str, list[str]] = {}
+
+    for w in wins:
+        key = w.get("group_key", "?")
+        detail = str(w.get("detail", ""))[:40]
+        rows.setdefault(key, []).append(
+            f"🎫 已抢到: {html.escape(detail)}（{html.escape(str(w.get('username', '')))}）{html.escape(str(w.get('won_at', '')))}"
+        )
+
+
+    for entry in visible_task_entries():
+        candidate = entry.title
+        paths = [
+            candidate if os.path.isabs(candidate) else os.path.join(TEMP_PATH, candidate),
+            os.path.join("/Users/mmj/Downloads/票务-json", candidate),
+        ]
+        config = None
+        for path in paths:
+            try:
+                with open(path, "r", encoding="utf-8") as handle:
+                    config = json.load(handle)
+                break
+            except (OSError, ValueError):
+                continue
+        if not config:
+            continue
+        key = ticket_sync.conflict_group_key(
+            config.get("project_id"), config.get("sale_start", "")
+        )
+        locked = any(w.get("group_key") == key for w in wins)
+        desc = str(config.get("detail", ""))[:40]
+        state = "已锁定(组内已有抢到)" if locked else entry.status
+        rows.setdefault(key, []).append(
+            f"任务: {html.escape(desc)}（{html.escape(str(config.get('username', '')))}）— {html.escape(str(state))}"
+        )
+
+    if not rows:
+        return ""
+    lines = ['<div class="btb-card-note"><b>冲突组状态</b>（同组任一票档抢到后，组内其他任务自动退出）']
+    for key, items in rows.items():
+        lines.append(f"<div>▸ {html.escape(key)}</div>")
+        for item in items:
+            lines.append(f"<div style='padding-left:16px'>{item}</div>")
+    lines.append("</div>")
+    return "".join(lines)
+
+
 def visible_task_entries():
     return sync_task_statuses()
 
@@ -518,6 +573,9 @@ def render_task_manager_panel(task_panel):
     @gr.render(inputs=refresh_token)
     def render_task_cards(_refresh_value):
         gr.HTML(build_main_log_card())
+        group_card = _conflict_group_summary_html()
+        if group_card:
+            gr.HTML(group_card)
         with gr.Column(elem_classes="btb-task-grid"):
             for entry in visible_task_entries():
                 status_class = _status_class(entry.status)
