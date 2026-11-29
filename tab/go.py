@@ -446,6 +446,7 @@ def go_start_tab():
         filename: str,
         *,
         config: BuyConfig,
+        fast_phase_task_set: set | None = None,
     ):
         with open(filename, "r", encoding="utf-8") as file:
             content = file.read()
@@ -606,6 +607,7 @@ def go_start_tab():
                     try:
                         proc = launch_task(
                             current_file,
+                            fast_phase_task_set=fast_phase_task_set,
                             config=buy_config.with_overrides(
                                 https_proxys=proxy_slot,
                             ),
@@ -629,6 +631,7 @@ def go_start_tab():
             for filename in files:
                 launch_task(
                     filename,
+                    fast_phase_task_set=fast_phase_task_set,
                     config=buy_config.with_overrides(
                         https_proxys=fanout_proxy_pool,
                         create_request_proxy_strategy="local_fanout",
@@ -643,6 +646,7 @@ def go_start_tab():
                 assigned_proxies = split_proxies(https_proxy_list, left_task_num)
             launch_task(
                 filename,
+                fast_phase_task_set=fast_phase_task_set,
                 config=buy_config.with_overrides(
                     https_proxys=",".join(assigned_proxies[assigned_proxies_next_idx]),
                 ),
