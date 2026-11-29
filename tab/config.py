@@ -413,6 +413,22 @@ def go_settings_tab(header_ui):
             DEFAULT_PROXY_COOLDOWN_SECONDS,
         )
 
+    def update_fast_phase_minutes(value):
+        try:
+            minutes = max(0.0, float(value))
+        except (TypeError, ValueError):
+            minutes = 3.0
+        ConfigDB.insert("fastPhaseMinutes", minutes)
+        return gr.update(value=minutes)
+
+    def update_camping_interval(value):
+        try:
+            interval = max(1000, int(value))
+        except (TypeError, ValueError):
+            interval = 10000
+        ConfigDB.insert("campingInterval", interval)
+        return gr.update(value=interval)
+
     def update_proxy_backoff_max_seconds(value):
         return _update_positive_int_config(
             "proxyBackoffMaxSeconds",
@@ -916,6 +932,29 @@ def go_settings_tab(header_ui):
                             info="超过此时间仍未出现立即购票，当前抢票程序会终止。",
                         )
 
+                    gr.Markdown("## 蹲余票模式")
+                    fast_phase_minutes_ui = gr.Number(
+                        label="全速抢票阶段时长（分钟）",
+                        value=float(buy_defaults.fast_phase_minutes),
+                        minimum=0,
+                        step=1,
+                        info=(
+                            "开售后先全速抢票；超过该时长仍未抢到，自动进入蹲余票模式："
+                            "停止登录态请求，匿名监控余量变化，发现余量立即全速开抢。"
+                            "填 0 表示始终蹲余票模式。"
+                        ),
+                    )
+                    camping_interval_ui = gr.Number(
+                        label="蹲余票监控间隔（毫秒）",
+                        value=int(buy_defaults.camping_interval),
+                        minimum=1000,
+                        step=500,
+                        info=(
+                            "蹲余票模式下匿名查询余量的间隔。匿名查询不消耗账号频率信用，"
+                            "可放心设置 3000~10000。"
+                        ),
+                    )
+
     save_proxy_btn.click(
         fn=input_https_proxy, inputs=https_proxy_ui, outputs=https_proxy_ui
     )
@@ -1126,6 +1165,14 @@ def go_settings_tab(header_ui):
     _bind_number_commit(
         rate_limit_delay_ms_ui,
         update_rate_limit_delay_ms,
+    )
+    _bind_number_commit(
+        fast_phase_minutes_ui,
+        update_fast_phase_minutes,
+    )
+    _bind_number_commit(
+        camping_interval_ui,
+        update_camping_interval,
     )
     test_audio_button.click(
         fn=test_terminal_audio,

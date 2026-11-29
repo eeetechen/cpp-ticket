@@ -617,19 +617,21 @@ def buy_stream(config: BuyConfig):
             except ValueError:
                 continue
 
-    # 双阶段节奏:开售后前 N 分钟全速刷,未中自动降速进入蹲票模式。
-    # 可用环境变量覆盖:BTB_FAST_PHASE_MINUTES(默认3分钟)、
-    # BTB_CAMPING_INTERVAL(蹲票间隔毫秒,默认10000)。
+    # 双阶段节奏:开售后前 N 分钟全速刷(登录态);未中自动进入「蹲余票模式」——
+    # 停止一切登录态请求,匿名监控余量变化,发现余量立即恢复全速开抢。
+    # 时长/间隔可在高级设置-杂项中配置,环境变量 BTB_FAST_PHASE_MINUTES /
+    # BTB_CAMPING_INTERVAL 亦可覆盖。
     fast_phase_seconds = max(
-        0.0, float(os.environ.get("BTB_FAST_PHASE_MINUTES", "3")) * 60
+        0.0, float(config.fast_phase_minutes) * 60
     )
     camping_interval_ms = max(
-        1000, int(os.environ.get("BTB_CAMPING_INTERVAL", "10000"))
+        1000, int(config.camping_interval)
     )
     _camping_logged = False
+    _strike_mode = False
 
     def _is_camping_phase() -> bool:
-        """判断当前是否已进入蹲票阶段(开售 N 分钟后)。"""
+        """判断当前是否已进入蹲余票阶段(开售 N 分钟后)。"""
         nonlocal _camping_logged
         if _sale_start_ts is None:
             return False
@@ -639,15 +641,40 @@ def buy_stream(config: BuyConfig):
         if camping and not _camping_logged:
             _camping_logged = True
             logger.info(
-                "开售 {} 分钟未抢到,自动切换蹲票模式(请求间隔 {}ms)",
+                "开售 {} 分钟未抢到,自动进入蹲余票模式:"
+                "停止登录态请求,匿名监控余量变化(间隔 {}ms),发现余量立即全速开抢",
                 fast_phase_seconds / 60,
                 camping_interval_ms,
             )
         return camping
 
-    def _phase_sleep_ms() -> int:
-        """按阶段返回应使用的请求间隔毫秒数。"""
-        return camping_interval_ms if _is_camping_phase() else request_interval
+    def _anonymous_stock_available() -> bool:
+        """匿名查询本项目目标 sku 是否处于「有票」状态(不带任何 cookies)。"""
+        sku_id = int(tickets_info["sku_id"])
+        response = requests.get(
+            "https://show.bilibili.com/api/ticket/project/getV2",
+            params={
+                "id": int(tickets_info["project_id"]),
+                "project_id": int(tickets_info["project_id"]),
+            },
+            headers={
+                "user-agent": (
+                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/126.0.0.0 Safari/537.36"
+                ),
+                "referer": "https://show.bilibili.com/",
+            },
+            timeout=10,
+        )
+        data = response.json().get("data", {})
+        for screen in data.get("screen_list", []) or []:
+            for ticket in screen.get("ticket_list", []) or []:
+                if ticket.get("id") == sku_id:
+                    if ticket.get("sale_flag_number") == 6:  # 库存紧张
+                        return True
+                    return bool(ticket.get("clickable"))
+        return False
 
     for wait_state in _wait_until_start(
         config.time_start,
@@ -696,6 +723,25 @@ def buy_stream(config: BuyConfig):
             time.sleep(_stagger)
 
     while isRunning:
+        # 蹲余票阶段:匿名监控余量,发现余量才转入登录态开抢。
+        # 每轮外层循环做一次匿名状态查询;无余量则按蹲票间隔等待。
+        if _is_camping_phase() and not _strike_mode:
+            try:
+                stock_ok = _anonymous_stock_available()
+            except Exception as exc:
+                logger.warning("蹲余票监控拉取失败(忽略,稍后重试): {}", exc)
+                time.sleep(camping_interval_ms / 1000)
+                continue
+            if not stock_ok:
+                yield emit(
+                    "status",
+                    f"蹲余票监控中: 匿名查询余量(间隔 {camping_interval_ms}ms),"
+                    "发现余量立即自动开抢",
+                )
+                time.sleep(camping_interval_ms / 1000)
+                continue
+            _strike_mode = True
+            logger.info("蹲余票监控发现余量!立即转入全速抢票")
         try:
             request_result: dict | None = None
             ticket_collection_t = time_service.current_time_ms()
@@ -730,13 +776,11 @@ def buy_stream(config: BuyConfig):
             order_token = _extract_prepare_token(request_result)
             if not order_token:
                 yield emit_reprepare("订单准备未返回有效 token")
-                # 快刷阶段(开售后前 N 分钟):300ms 级抢 token;
-                # 蹲票阶段:按蹲票间隔温和轮询,避免持续触发风控。
-                if _is_camping_phase():
-                    time.sleep(camping_interval_ms / 1000)
-                elif _sale_start_ts is None or (
-                    _now_s := time_service.current_time_ms() / 1000
-                ) >= _sale_start_ts - 5:
+                # 开售前空转期保持温和节奏（每秒1次）；到达开售时间后加快到
+                # 300ms 级别抢 token（此时B站闸门已开，短暂高频是必要代价）。
+                # 蹲余票触发开抢后同样走 300ms 快节奏，确保余量出现时尽快锁单。
+                _now_s = time_service.current_time_ms() / 1000
+                if _sale_start_ts is None or _now_s >= _sale_start_ts - 5:
                     time.sleep(max(rate_limit_delay_ms, 200) / 1000)
                 else:
                     time.sleep(max(request_interval, 1000) / 1000)
@@ -883,10 +927,7 @@ def buy_stream(config: BuyConfig):
                                 attempt_total=effective_retry_limit,
                             ),
                         )
-                        if _is_camping_phase():
-                            # 蹲票阶段遇限流:直接按蹲票间隔等待,别硬撞闸门
-                            time.sleep(camping_interval_ms / 1000)
-                        elif rate_limit_delay_ms > 0:
+                        if rate_limit_delay_ms > 0:
                             time.sleep(rate_limit_delay_ms / 1000)
                         continue  # 不需要sleep
                     except RequestException as e:
@@ -936,9 +977,9 @@ def buy_stream(config: BuyConfig):
                     if should_sleep_before_next_attempt:
                         # 加入 0~1 秒随机抖动：多任务同刻启动时会齐射请求，
                         # 抖动让各任务相位错开，请求均匀铺满间隔窗口。
-                        # 蹲票阶段使用蹲票间隔（默认10秒），避免持续触发风控。
+                        # 注:蹲余票阶段的等待在循环顶部完成,这里始终是快节奏。
                         time.sleep(
-                            (_phase_sleep_ms() + random.uniform(0, 1000)) / 1000
+                            (request_interval + random.uniform(0, 1000)) / 1000
                         )
 
                 if (

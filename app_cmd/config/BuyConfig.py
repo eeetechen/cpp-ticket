@@ -170,6 +170,26 @@ class BuyConfig(BasicConfig):
     )
     """Delay after receiving HTTP 429, in milliseconds."""
 
+    fast_phase_minutes: float = config_field(
+        3.0,
+        env="BTB_FAST_PHASE_MINUTES",
+        runtime="fast_phase_minutes",
+        db="fastPhaseMinutes",
+        cli="--fast-phase-minutes",
+        cast=float,
+    )
+    """开售后全速抢票的时长（分钟），超过后自动进入蹲余票模式。"""
+
+    camping_interval: int = config_field(
+        10000,
+        env="BTB_CAMPING_INTERVAL",
+        runtime="camping_interval",
+        db="campingInterval",
+        cli="--camping-interval",
+        cast=int,
+    )
+    """蹲余票模式下匿名监控余量的轮询间隔（毫秒）。"""
+
     wait_for_buy_button: bool = config_field(
         False,
         env="BTB_WAIT_FOR_BUY_BUTTON",
