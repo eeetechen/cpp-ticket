@@ -192,6 +192,16 @@ def _build_conflict_group_preview(files) -> str:
     return "".join(lines)
 
 
+def _update_fast_phase_tasks(files):
+    """上传配置后,把文件名列表填充进快刷阶段勾选框(默认勾选前2个)。"""
+    names = [
+        os.path.basename(f if isinstance(f, str) else getattr(f, "name", ""))
+        for f in files or []
+    ]
+    names = [n for n in names if n]
+    return gr.update(choices=names, value=names[:2])
+
+
 def go_start_tab():
     with gr.Column(elem_classes="btb-page-section"):
         with gr.Column(elem_classes="btb-card btb-card-sky btb-layout-card"):
@@ -302,6 +312,17 @@ def go_start_tab():
                     "可放心设置 1000~10000。默认 10000。"
                 ),
             )
+
+        fast_phase_tasks_ui = gr.CheckboxGroup(
+            label="快刷阶段参与的配置（未勾选 = 仅蹲守余量）",
+            choices=[],
+            value=[],
+            info=(
+                "勾选的配置在开售时参与全速抢票（建议只勾 1~2 个最想要的）；"
+                "未勾选的配置开售时不发登录态请求，直接匿名蹲余量，"
+                "发现余量立即自动开抢。上传配置后自动列出。"
+            ),
+        )
 
         conflict_group_preview_ui = gr.HTML(
             value=_build_conflict_group_preview(_get_session_upload_files()),
@@ -602,6 +623,11 @@ def go_start_tab():
     upload_ui.upload(fn=upload, inputs=upload_ui, outputs=ticket_ui)
     upload_ui.change(fn=sync_uploaded_files, inputs=upload_ui, outputs=None)
     upload_ui.change(
+        fn=_update_fast_phase_tasks,
+        inputs=upload_ui,
+        outputs=fast_phase_tasks_ui,
+    )
+    upload_ui.change(
         fn=_build_conflict_group_preview,
         inputs=upload_ui,
         outputs=conflict_group_preview_ui,
@@ -700,6 +726,7 @@ def go_start_tab():
             camping_interval_ui,
             max_tickets_ui,
             camping_timeout_minutes_ui,
+            fast_phase_tasks_ui,
         ],
         outputs=task_panel,
     ).then(

@@ -643,13 +643,18 @@ def buy_stream(config: BuyConfig):
     _strike_mode = False
 
     def _is_camping_phase() -> bool:
-        """判断当前是否已进入蹲余票阶段(开售 N 分钟后)。"""
+        """判断当前是否已进入蹲余票阶段(开售 N 分钟后,或蹲守专用任务)。"""
         nonlocal _camping_logged, _camping_entered_ts
-        if _sale_start_ts is None:
-            return False
-        camping = (
-            time_service.current_time_ms() / 1000 >= _sale_start_ts + fast_phase_seconds
-        )
+        if config.skip_fast_phase:
+            # 蹲守专用任务:不参与全速抢票,启动即蹲余量
+            camping = True
+        elif _sale_start_ts is None:
+            camping = False
+        else:
+            camping = (
+                time_service.current_time_ms() / 1000
+                >= _sale_start_ts + fast_phase_seconds
+            )
         if camping and not _camping_logged:
             _camping_logged = True
             _camping_entered_ts = time_service.current_time_ms() / 1000

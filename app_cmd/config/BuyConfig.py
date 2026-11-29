@@ -190,6 +190,16 @@ class BuyConfig(BasicConfig):
     )
     """蹲余票模式下匿名监控余量的轮询间隔（毫秒）。"""
 
+    skip_fast_phase: bool = config_field(
+        False,
+        env="BTB_SKIP_FAST_PHASE",
+        runtime="skip_fast_phase",
+        db="skipFastPhase",
+        cli_true="--skip-fast-phase",
+        cast=str_to_bool,
+    )
+    """蹲守专用任务:开售时不参与全速抢票,直接进入蹲余票模式。"""
+
     fast_phase_interval: int = config_field(
         1000,
         env="BTB_FAST_PHASE_INTERVAL",
