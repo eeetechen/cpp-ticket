@@ -155,6 +155,10 @@ def _build_session_ticket_preview() -> str:
         )
 
 
+_last_conflict_preview: str | None = None
+_last_fast_phase_tasks_state: tuple | None = None
+
+
 def _build_conflict_group_preview(files) -> str:
     """上传区冲突组预览:按 项目+场次 分组展示已上传配置。"""
     from util import ticket_sync
@@ -195,7 +199,12 @@ def _build_conflict_group_preview(files) -> str:
                 f"（{html.escape(str(cfg.get('username', '')))}）</div>"
             )
     lines.append("</div>")
-    return "".join(lines)
+    html = "".join(lines)
+    global _last_conflict_preview
+    if html == _last_conflict_preview:
+        return gr.skip()
+    _last_conflict_preview = html
+    return html
 
 
 @runtime_state_reader(GO_UPLOADED_FILES_STATE_KEY, kind="path_list")
@@ -234,6 +243,11 @@ def _update_fast_phase_tasks(files):
     names = _fast_phase_task_names(files)
     saved = ConfigDB.get("fastPhaseTasks") or []
     value = [n for n in names if n in saved] or names[:2]
+    state = (tuple(names), tuple(value))
+    global _last_fast_phase_tasks_state
+    if state == _last_fast_phase_tasks_state:
+        return gr.skip()
+    _last_fast_phase_tasks_state = state
     ConfigDB.insert("fastPhaseTasks", value)
     return gr.update(choices=names, value=value)
 
