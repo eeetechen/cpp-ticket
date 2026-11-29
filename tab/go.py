@@ -183,9 +183,13 @@ def _build_conflict_group_preview(files) -> str:
     for key, cfgs in groups.items():
         lines.append(f"<div>▸ {html.escape(key)}（{len(cfgs)} 个票档）</div>")
         for cfg in cfgs:
+            detail = str(cfg.get("detail", ""))
+            parts = [p for p in detail.split(" - ") if p]
+            tier = parts[1] if len(parts) > 2 else (parts[0] if parts else "")
+            price = cfg.get("price", 0) / 100
             lines.append(
                 f"<div style='padding-left:16px'>"
-                f"{html.escape(str(cfg.get('detail', ''))[:52])}"
+                f"{html.escape(tier)} ¥{price:g}"
                 f"（{html.escape(str(cfg.get('username', '')))}）</div>"
             )
     lines.append("</div>")

@@ -335,6 +335,12 @@ def sync_task_statuses() -> list:
 
 
 
+def _tier_from_detail(detail: str) -> str:
+    """从 detail 中提取档位与价格段,例如「内场席 - ¥798」。"""
+    parts = [p for p in str(detail).split(" - ") if p]
+    return " - ".join(parts[1:3]) if len(parts) > 2 else (parts[0] if parts else detail)
+
+
 def _conflict_group_summary_html() -> str:
     """汇总冲突组状态:今日抢到记录 + 各组蹲守任务,渲染为 HTML 卡片。"""
     try:
@@ -346,9 +352,10 @@ def _conflict_group_summary_html() -> str:
 
     for w in wins:
         key = w.get("group_key", "?")
-        detail = str(w.get("detail", ""))[:40]
+        detail = str(w.get("detail", ""))
         rows.setdefault(key, []).append(
-            f"🎫 已抢到: {html.escape(detail)}（{html.escape(str(w.get('username', '')))}）{html.escape(str(w.get('won_at', '')))}"
+            f"🎫 已抢到: {html.escape(_tier_from_detail(detail))}"
+            f"（{html.escape(str(w.get('username', '')))}）{html.escape(str(w.get('won_at', '')))}"
         )
 
 
@@ -372,10 +379,11 @@ def _conflict_group_summary_html() -> str:
             config.get("project_id"), config.get("screen_id", "")
         )
         locked = any(w.get("group_key") == key for w in wins)
-        desc = str(config.get("detail", ""))[:40]
+        detail = str(config.get("detail", ""))
         state = "已锁定(组内已有抢到)" if locked else entry.status
         rows.setdefault(key, []).append(
-            f"任务: {html.escape(desc)}（{html.escape(str(config.get('username', '')))}）— {html.escape(str(state))}"
+            f"任务: {html.escape(_tier_from_detail(detail))}"
+            f"（{html.escape(str(config.get('username', '')))}）— {html.escape(str(state))}"
         )
 
     if not rows:
@@ -559,8 +567,10 @@ def read_task_log_locations():
 
 def render_task_manager_panel(task_panel):
     refresh_token = gr.State(_refresh_token())
+    group_refresh_token = gr.State(_refresh_token())
     payment_url_bus = gr.Textbox(visible=False)
     auto_refresh_timer = gr.Timer(value=2.0)
+    group_refresh_timer = gr.Timer(value=5.0)
     with gr.Row(elem_classes="btb-task-toolbar-row"):
         gr.HTML("""<div class="btb-card-head"><div><h3>抢票任务管理</h3></div></div>""")
         refresh_btn = gr.Button(
@@ -573,9 +583,6 @@ def render_task_manager_panel(task_panel):
     @gr.render(inputs=refresh_token)
     def render_task_cards(_refresh_value):
         gr.HTML(build_main_log_card())
-        group_card = _conflict_group_summary_html()
-        if group_card:
-            gr.HTML(group_card)
         with gr.Column(elem_classes="btb-task-grid"):
             for entry in visible_task_entries():
                 status_class = _status_class(entry.status)
@@ -635,6 +642,18 @@ def render_task_manager_panel(task_panel):
         fn=refresh_task_panel_with_payments,
         inputs=None,
         outputs=[refresh_token, task_panel, payment_url_bus],
+    )
+    @gr.render(inputs=group_refresh_token)
+    def render_group_card(_group_value):
+        group_html = _conflict_group_summary_html()
+        if group_html:
+            gr.HTML(group_html)
+
+    group_refresh_timer.tick(
+        fn=lambda: _refresh_token(),
+        inputs=None,
+        outputs=[group_refresh_token],
+        show_progress="hidden",
     )
     auto_refresh_timer.tick(
         fn=refresh_task_panel_with_payments,
