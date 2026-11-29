@@ -446,8 +446,13 @@ def go_start_tab():
         logger.info(f"启动 {filename_only}")
         log_file_path = _build_task_log_path(filename_only)
         logger.info(f"任务 {filename_only} 的日志文件：{log_file_path}")
+        skip_fast = filename_only not in fast_phase_task_set
+        if skip_fast:
+            logger.info(f"{filename_only} 未勾选快刷,标记为蹲守专用任务")
         proc = buy_new_terminal(
-            config=config.with_overrides(tickets_info=content),
+            config=config.with_overrides(
+                skip_fast_phase=skip_fast, tickets_info=content
+            ),
             log_file_path=log_file_path,
         )
         GlobalStatusInstance.register_task_log(
@@ -467,6 +472,7 @@ def go_start_tab():
         camping_interval=None,
         max_tickets=None,
         camping_timeout_minutes=None,
+        fast_phase_tasks=None,
     ):
         if not files:
             gr.Warning("未提交抢票配置。")
@@ -511,6 +517,14 @@ def go_start_tab():
             camping_interval_v = None
         if camping_interval_v is not None:
             ConfigDB.insert("campingInterval", camping_interval_v)
+
+        # 快刷阶段参与的配置(按文件名匹配);未列出的文件=仅蹲守余量
+        fast_phase_tasks = [
+            os.path.basename(f if isinstance(f, str) else getattr(f, "name", ""))
+            for f in (fast_phase_tasks or [])
+            if f not in (None, "")
+        ]
+        fast_phase_task_set = set(fast_phase_tasks)
 
         try:
             max_tickets_v = (
