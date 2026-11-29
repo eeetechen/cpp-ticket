@@ -423,7 +423,7 @@ def go_settings_tab(header_ui):
 
     def update_camping_interval(value):
         try:
-            interval = max(300, int(value))
+            interval = max(1000, int(value))
         except (TypeError, ValueError):
             interval = 10000
         ConfigDB.insert("campingInterval", interval)
@@ -947,7 +947,7 @@ def go_settings_tab(header_ui):
                     camping_interval_ui = gr.Number(
                         label="蹲余票监控间隔（毫秒）",
                         value=int(buy_defaults.camping_interval),
-                        minimum=300,
+                        minimum=1000,
                         step=500,
                         info=(
                             "蹲余票模式下匿名查询余量的间隔。匿名查询不消耗账号频率信用，"

@@ -625,7 +625,7 @@ def buy_stream(config: BuyConfig):
         0.0, float(config.fast_phase_minutes) * 60
     )
     camping_interval_ms = max(
-        300, int(config.camping_interval)
+        1000, int(config.camping_interval)
     )
     # 快刷阶段的下单间隔:独立于蹲票间隔,默认回落到普通抢票间隔
     _fast_interval_ms = max(

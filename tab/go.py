@@ -238,7 +238,7 @@ def go_start_tab():
             camping_interval_ui = gr.Number(
                 label="蹲余票监控间隔（毫秒）",
                 value=None,
-                minimum=300,
+                minimum=1000,
                 step=500,
                 info=(
                     "蹲余票模式下匿名监控余量的间隔。匿名查询不消耗账号频率信用，"
@@ -382,7 +382,7 @@ def go_start_tab():
 
         try:
             camping_interval_v = (
-                max(300, int(camping_interval))
+                max(1000, int(camping_interval))
                 if camping_interval not in (None, "")
                 else None
             )
