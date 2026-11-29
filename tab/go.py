@@ -155,6 +155,43 @@ def _build_session_ticket_preview() -> str:
         )
 
 
+def _build_conflict_group_preview(files) -> str:
+    """上传区冲突组预览:按 项目+场次 分组展示已上传配置。"""
+    from util import ticket_sync
+
+    groups: dict[str, list[str]] = {}
+    for path in files or []:
+        path = path if isinstance(path, str) else getattr(path, "name", "")
+        if not path:
+            continue
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                cfg = json.load(handle)
+        except (OSError, ValueError):
+            continue
+        key = ticket_sync.conflict_group_key(
+            cfg.get("project_id"), cfg.get("sale_start", "")
+        )
+        groups.setdefault(key, []).append(cfg)
+
+    lines = [
+        '<div class="btb-card-note"><b>冲突组预览</b>'
+        "（同组 = 同一场次，互斥：组内任一票档抢到后整组锁定，其他组不受影响）"
+    ]
+    if not groups:
+        lines.append("<div>上传配置后自动按「项目+场次」分组</div>")
+    for key, cfgs in groups.items():
+        lines.append(f"<div>▸ {html.escape(key)}（{len(cfgs)} 个票档）</div>")
+        for cfg in cfgs:
+            lines.append(
+                f"<div style='padding-left:16px'>"
+                f"{html.escape(str(cfg.get('detail', ''))[:52])}"
+                f"（{html.escape(str(cfg.get('username', '')))}）</div>"
+            )
+    lines.append("</div>")
+    return "".join(lines)
+
+
 def go_start_tab():
     with gr.Column(elem_classes="btb-page-section"):
         with gr.Column(elem_classes="btb-card btb-card-sky btb-layout-card"):
@@ -265,6 +302,11 @@ def go_start_tab():
                     "可放心设置 1000~10000。默认 10000。"
                 ),
             )
+
+        conflict_group_preview_ui = gr.HTML(
+            value=_build_conflict_group_preview(_get_session_upload_files()),
+            visible=True,
+        )
 
     @runtime_state_writer(GO_UPLOADED_FILES_STATE_KEY, kind="path_list")
     def upload(filepath):
@@ -559,6 +601,11 @@ def go_start_tab():
 
     upload_ui.upload(fn=upload, inputs=upload_ui, outputs=ticket_ui)
     upload_ui.change(fn=sync_uploaded_files, inputs=upload_ui, outputs=None)
+    upload_ui.change(
+        fn=_build_conflict_group_preview,
+        inputs=upload_ui,
+        outputs=conflict_group_preview_ui,
+    )
 
     def maybe_auto_fill_time(files):
         if not ConfigDB.get("autoFillTime"):
@@ -569,6 +616,11 @@ def go_start_tab():
         fn=clear_uploaded_files,
         inputs=upload_ui,
         outputs=ticket_ui,
+    )
+    upload_ui.clear(
+        fn=lambda: "",
+        inputs=None,
+        outputs=conflict_group_preview_ui,
     )
     upload_ui.select(file_select_handler, upload_ui, ticket_ui)
 
