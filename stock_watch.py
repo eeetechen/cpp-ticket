@@ -127,10 +127,18 @@ def launch_buy(python_exe: str, config_file: str, interval_ms: int) -> subproces
 def main() -> None:
     parser = argparse.ArgumentParser(description="B站回流票匿名状态监控")
     parser.add_argument("--project-id", type=int, required=True)
-    parser.add_argument("--sku-id", type=int, default=0, help="只盯这个票档；0=监控全部票档")
+    parser.add_argument(
+        "--sku-id", default="0", help="只盯这些票档,逗号分隔;0=监控全部票档"
+    )
     parser.add_argument("--interval", type=float, default=3.0, help="轮询间隔秒数(默认3,匿名请求不吃账号额度,可放心调低)")
     parser.add_argument(
         "--config-file", default="", help="有票时自动拉起的抢票配置JSON路径"
+    )
+    parser.add_argument(
+        "--sku-config",
+        default="",
+        help="冲突组模式:sku:配置路径 映射,逗号分隔(如 960169:a.json,960028:b.json)。"
+        "同组任何 sku 出票只拉起其对应配置一次,组内其余成员自动锁定",
     )
     parser.add_argument("--serverchan-key", default="", help="Server酱 Turbo SendKey")
     parser.add_argument(
@@ -141,12 +149,31 @@ def main() -> None:
 
     python_exe = sys.executable
     launched = False
+    launched_locks: set = set()  # 冲突组模式下按场次锁定
     prev_status: dict[int, str] = {}
     consecutive_errors = 0
 
+    # 冲突组模式:解析 sku→配置 映射;组内任何成员出票只拉起一次(同天限购保护)
+    sku_config_map: dict[int, str] = {}
+    if args.sku_config:
+        for pair in args.sku_config.split(","):
+            sku_str, _, path = pair.partition(":")
+            sku_str = sku_str.strip()
+            if sku_str and path.strip():
+                sku_config_map[int(sku_str)] = path.strip()
+        if sku_config_map:
+            print(f"[冲突组模式] 监控 {len(sku_config_map)} 个票档,组内只拉起一次:")
+            for sid, path in sku_config_map.items():
+                print(f"    sku {sid} → {path}")
+
+    def resolve_config(sku_id: int) -> str:
+        if sku_config_map:
+            return sku_config_map.get(sku_id, "")
+        return args.config_file
+
     print(
         f"开始监控项目 {args.project_id}"
-        + (f" / sku {args.sku_id}" if args.sku_id else " / 全部票档")
+        + (f" / sku {args.sku_id}" if args.sku_id != "0" else " / 全部票档")
         + f" | 轮询间隔 {args.interval}s | 匿名模式(无cookies)"
     )
 
@@ -171,7 +198,13 @@ def main() -> None:
 
         for screen, ticket in iter_tickets(data):
             sku_id = ticket.get("id")
-            if args.sku_id and sku_id != args.sku_id:
+            in_watch_list = args.sku_id != "0" and sku_id in {
+                int(x) for x in args.sku_id.split(",") if x.strip()
+            }
+            in_config_map = sku_id in sku_config_map
+            if args.sku_id != "0" and not in_watch_list and not in_config_map:
+                continue
+            if sku_config_map and not in_config_map:
                 continue
             flag, clickable, text = sku_status(ticket)
             desc = ticket.get("desc", "")
@@ -191,14 +224,35 @@ def main() -> None:
                 title = f"回流票出现! {desc} ¥{price}"
                 message = f"sku {sku_id} 状态从「{prev[0]}」变为「{text}」"
                 print(f"\a\a\a[{now}] {title} {message}")
-                if args.serverchan_key:
-                    send_serverchan(args.serverchan_key, title, message)
-                if args.config_file and not launched:
-                    launch_buy(python_exe, args.config_file, args.launch_interval)
-                    launched = True
+                # 冲突组模式:优先用触发 sku 自己的配置;锁定的单位是「场次」
+                # (同场次的多个票档互斥只拉起一次,不同场次互不影响)
+                lock_key = screen.get("id")
+                target_config = (
+                    sku_config_map.get(sku_id, "") if sku_config_map else args.config_file
+                )
+                already = (
+                    lock_key in launched_locks
+                    if sku_config_map
+                    else launched
+                )
+                # 顺序:先拉起抢票任务(分秒必争),再发通知
+                if target_config and not already:
+                    launch_buy(python_exe, target_config, args.launch_interval)
+                    if sku_config_map:
+                        launched_locks.add(lock_key)
+                        print(
+                            f"[冲突组] 场次 {lock_key} 已拉起抢票任务,"
+                            "该场次其余票档锁定;其他场次继续监控"
+                        )
+                    else:
+                        launched = True
+                    if args.serverchan_key:
+                        send_serverchan(args.serverchan_key, title, message)
                     if args.once_if_launched:
                         print("已拉起抢票任务，监控退出。")
                         return
+                elif args.serverchan_key and not target_config:
+                    send_serverchan(args.serverchan_key, title, message)
 
             prev_status[sku_id] = (text, available)
 

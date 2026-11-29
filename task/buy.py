@@ -617,6 +617,38 @@ def buy_stream(config: BuyConfig):
             except ValueError:
                 continue
 
+    # 双阶段节奏:开售后前 N 分钟全速刷,未中自动降速进入蹲票模式。
+    # 可用环境变量覆盖:BTB_FAST_PHASE_MINUTES(默认3分钟)、
+    # BTB_CAMPING_INTERVAL(蹲票间隔毫秒,默认10000)。
+    fast_phase_seconds = max(
+        0.0, float(os.environ.get("BTB_FAST_PHASE_MINUTES", "3")) * 60
+    )
+    camping_interval_ms = max(
+        1000, int(os.environ.get("BTB_CAMPING_INTERVAL", "10000"))
+    )
+    _camping_logged = False
+
+    def _is_camping_phase() -> bool:
+        """判断当前是否已进入蹲票阶段(开售 N 分钟后)。"""
+        nonlocal _camping_logged
+        if _sale_start_ts is None:
+            return False
+        camping = (
+            time_service.current_time_ms() / 1000 >= _sale_start_ts + fast_phase_seconds
+        )
+        if camping and not _camping_logged:
+            _camping_logged = True
+            logger.info(
+                "开售 {} 分钟未抢到,自动切换蹲票模式(请求间隔 {}ms)",
+                fast_phase_seconds / 60,
+                camping_interval_ms,
+            )
+        return camping
+
+    def _phase_sleep_ms() -> int:
+        """按阶段返回应使用的请求间隔毫秒数。"""
+        return camping_interval_ms if _is_camping_phase() else request_interval
+
     for wait_state in _wait_until_start(
         config.time_start,
         warmup=refresh_hot_and_warm,
@@ -698,10 +730,13 @@ def buy_stream(config: BuyConfig):
             order_token = _extract_prepare_token(request_result)
             if not order_token:
                 yield emit_reprepare("订单准备未返回有效 token")
-                # 开售前空转期保持温和节奏（每秒1次）；到达开售时间后加快到
-                # 300ms 级别抢 token（此时B站闸门已开，短暂高频是必要代价）。
-                _now_s = time_service.current_time_ms() / 1000
-                if _sale_start_ts is None or _now_s >= _sale_start_ts - 5:
+                # 快刷阶段(开售后前 N 分钟):300ms 级抢 token;
+                # 蹲票阶段:按蹲票间隔温和轮询,避免持续触发风控。
+                if _is_camping_phase():
+                    time.sleep(camping_interval_ms / 1000)
+                elif _sale_start_ts is None or (
+                    _now_s := time_service.current_time_ms() / 1000
+                ) >= _sale_start_ts - 5:
                     time.sleep(max(rate_limit_delay_ms, 200) / 1000)
                 else:
                     time.sleep(max(request_interval, 1000) / 1000)
@@ -848,7 +883,10 @@ def buy_stream(config: BuyConfig):
                                 attempt_total=effective_retry_limit,
                             ),
                         )
-                        if rate_limit_delay_ms > 0:
+                        if _is_camping_phase():
+                            # 蹲票阶段遇限流:直接按蹲票间隔等待,别硬撞闸门
+                            time.sleep(camping_interval_ms / 1000)
+                        elif rate_limit_delay_ms > 0:
                             time.sleep(rate_limit_delay_ms / 1000)
                         continue  # 不需要sleep
                     except RequestException as e:
@@ -898,8 +936,9 @@ def buy_stream(config: BuyConfig):
                     if should_sleep_before_next_attempt:
                         # 加入 0~1 秒随机抖动：多任务同刻启动时会齐射请求，
                         # 抖动让各任务相位错开，请求均匀铺满间隔窗口。
+                        # 蹲票阶段使用蹲票间隔（默认10秒），避免持续触发风控。
                         time.sleep(
-                            (request_interval + random.uniform(0, 1000)) / 1000
+                            (_phase_sleep_ms() + random.uniform(0, 1000)) / 1000
                         )
 
                 if (

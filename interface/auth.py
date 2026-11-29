@@ -51,11 +51,16 @@ def start_qr_login(
     }
     last_error = "二维码生成失败"
     for _ in range(max_retry):
-        response = requests.get(
-            "https://passport.bilibili.com/x/passport-login/web/qrcode/generate",
-            headers=request_headers,
-            timeout=10,
-        )
+        try:
+            response = requests.get(
+                "https://passport.bilibili.com/x/passport-login/web/qrcode/generate",
+                headers=request_headers,
+                timeout=25,
+            )
+        except requests.exceptions.Timeout:
+            # 网络慢时(如 IP 被限速)放宽单次超时并继续重试
+            last_error = "二维码请求超时,正在重试"
+            continue
         payload = response.json()
         if payload.get("code") == 0:
             data = payload["data"]
