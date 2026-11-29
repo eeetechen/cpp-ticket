@@ -56,6 +56,10 @@ def record_win(record: dict) -> dict:
 
 
 def conflict_group_key(project_id, sale_start: str | None) -> str:
-    """冲突组 = 同项目 + 同一天(取 sale_start 的日期部分)。"""
-    date_part = (sale_start or "")[:10] or "unknown"
-    return f"{project_id}:{date_part}"
+    """冲突组 = 同项目 + 同一场次(开售时间的日期+时间都相同)。
+
+    例:同项目下「11-27 18:00」与「11-27 14:00」是两个不同场次,互不冲突;
+    而同一场次的内场/看台/普通/快速票共享一个组,任一抢到即整组锁定。
+    """
+    session_key = (sale_start or "").strip()[:16] or "unknown"
+    return f"{project_id}:{session_key}"
