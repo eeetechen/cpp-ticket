@@ -190,6 +190,16 @@ class BuyConfig(BasicConfig):
     )
     """蹲余票模式下匿名监控余量的轮询间隔（毫秒）。"""
 
+    fast_phase_interval: int = config_field(
+        1000,
+        env="BTB_FAST_PHASE_INTERVAL",
+        runtime="fast_phase_interval",
+        db="fastPhaseInterval",
+        cli="--fast-phase-interval",
+        cast=int,
+    )
+    """全速抢票阶段的下单请求间隔（毫秒）。"""
+
     wait_for_buy_button: bool = config_field(
         False,
         env="BTB_WAIT_FOR_BUY_BUTTON",

@@ -213,7 +213,37 @@ def go_start_tab():
                 label="抢票间隔",
                 value=None,
                 minimum=1,
-                info="默认抢票请求间隔（单位：毫秒）",
+                info="快刷阶段的下单请求间隔（单位：毫秒）",
+            )
+
+        with gr.Row(elem_classes="btb-inline-actions !justify-end"):
+            fast_phase_minutes_ui = gr.Number(
+                label="全速抢票阶段时长（分钟）",
+                value=None,
+                minimum=0,
+                step=1,
+                info=(
+                    "开售后先按上面的间隔全速抢票；超过该时长仍未抢到，"
+                    "自动进入蹲余票模式（匿名监控余量，发现余量立即全速开抢）。"
+                    "留空使用高级设置默认值（3 分钟）。"
+                ),
+            )
+            fast_phase_interval_ui = gr.Number(
+                label="全速阶段请求间隔（毫秒）",
+                value=None,
+                minimum=1,
+                step=1,
+                info="全速抢票阶段的下单请求间隔。留空则沿用「抢票间隔」。",
+            )
+            camping_interval_ui = gr.Number(
+                label="蹲余票监控间隔（毫秒）",
+                value=None,
+                minimum=1000,
+                step=500,
+                info=(
+                    "蹲余票模式下匿名监控余量的间隔。匿名查询不消耗账号频率信用，"
+                    "可放心设置 3000~10000。留空使用高级设置默认值（10000）。"
+                ),
             )
 
     @runtime_state_writer(GO_UPLOADED_FILES_STATE_KEY, kind="path_list")
@@ -309,7 +339,14 @@ def go_start_tab():
         )
         return proc
 
-    def start_go(files, time_start, interval):
+    def start_go(
+        files,
+        time_start,
+        interval,
+        fast_phase_minutes=None,
+        fast_phase_interval=None,
+        camping_interval=None,
+    ):
         if not files:
             gr.Warning("未提交抢票配置。")
             return gr.update(visible=False)
@@ -320,6 +357,39 @@ def go_start_tab():
             interval = DEFAULT_REQUEST_INTERVAL
         interval = max(1, interval)
         ConfigDB.insert("requestInterval", interval)
+
+        try:
+            fast_phase_minutes_v = (
+                max(0.0, float(fast_phase_minutes))
+                if fast_phase_minutes not in (None, "")
+                else None
+            )
+        except (TypeError, ValueError):
+            fast_phase_minutes_v = None
+        if fast_phase_minutes_v is not None:
+            ConfigDB.insert("fastPhaseMinutes", fast_phase_minutes_v)
+
+        try:
+            fast_phase_interval_v = (
+                max(1, int(fast_phase_interval))
+                if fast_phase_interval not in (None, "")
+                else None
+            )
+        except (TypeError, ValueError):
+            fast_phase_interval_v = None
+        if fast_phase_interval_v is not None:
+            ConfigDB.insert("fastPhaseInterval", fast_phase_interval_v)
+
+        try:
+            camping_interval_v = (
+                max(1000, int(camping_interval))
+                if camping_interval not in (None, "")
+                else None
+            )
+        except (TypeError, ValueError):
+            camping_interval_v = None
+        if camping_interval_v is not None:
+            ConfigDB.insert("campingInterval", camping_interval_v)
 
         https_proxys = ConfigDB.get("https_proxy") or ""
         include_direct_proxy = ConfigDB.get_as_bool("proxyIncludeDirect", True)
@@ -337,6 +407,16 @@ def go_start_tab():
             time_start=time_start,
             interval=interval,
         )
+        # 双阶段参数:本页填写值优先,持久化到 ConfigDB 并注入本次任务
+        dual_phase_overrides: dict = {}
+        if fast_phase_minutes_v is not None:
+            dual_phase_overrides["fast_phase_minutes"] = fast_phase_minutes_v
+        if fast_phase_interval_v is not None:
+            dual_phase_overrides["fast_phase_interval"] = fast_phase_interval_v
+        if camping_interval_v is not None:
+            dual_phase_overrides["camping_interval"] = camping_interval_v
+        if dual_phase_overrides:
+            buy_config = buy_config.with_overrides(**dual_phase_overrides)
         proxy_assignment_strategy = str(
             ConfigDB.get("proxyAssignmentStrategy") or "balanced"
         ).lower()
@@ -513,7 +593,14 @@ def go_start_tab():
 
     go_btn.click(
         fn=start_go,
-        inputs=[upload_ui, _time_tmp, interval_ui],
+        inputs=[
+            upload_ui,
+            _time_tmp,
+            interval_ui,
+            fast_phase_minutes_ui,
+            fast_phase_interval_ui,
+            camping_interval_ui,
+        ],
         outputs=task_panel,
     ).then(
         fn=refresh_task_panel,
