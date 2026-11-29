@@ -318,32 +318,32 @@ def go_start_tab():
             )
             max_tickets_ui = gr.Number(
                 label="总共抢票数量上限（张）",
-                value=None,
+                value=2,
                 minimum=0,
                 step=1,
                 info=(
                     "所有任务合计最多抢到多少张，抢够自动停止其余任务。"
-                    "0 或留空 = 不限制。"
+                    "0 或留空 = 不限制。默认 2 张。"
                 ),
             )
             camping_timeout_minutes_ui = gr.Number(
                 label="蹲守时间上限（分钟）",
-                value=None,
+                value=15,
                 minimum=0,
                 step=10,
                 info=(
                     "蹲余票模式最长持续分钟数，超时自动结束全部蹲守。"
-                    "0 或留空 = 不限制。"
+                    "0 或留空 = 不限制。默认 15 分钟。"
                 ),
             )
             camping_interval_ui = gr.Number(
                 label="蹲余票监控间隔（毫秒）",
-                value=10000,
+                value=1000,
                 minimum=1000,
                 step=500,
                 info=(
                     "蹲余票模式下匿名监控余量的间隔。匿名查询不消耗账号频率信用，"
-                    "可放心设置 1000~10000。默认 10000。"
+                    "可放心设置 1000~10000。默认 1000。"
                 ),
             )
 
