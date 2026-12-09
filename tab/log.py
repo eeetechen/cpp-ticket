@@ -334,7 +334,6 @@ def sync_task_statuses() -> list:
     return GlobalStatusInstance.get_task_logs()
 
 
-
 def _tier_from_detail(detail: str) -> str:
     """从 detail 中提取档位与价格段,例如「内场席 - ¥798」。"""
     parts = [p for p in str(detail).split(" - ") if p]
@@ -358,11 +357,12 @@ def _conflict_group_summary_html() -> str:
             f"（{html.escape(str(w.get('username', '')))}）{html.escape(str(w.get('won_at', '')))}"
         )
 
-
     for entry in visible_task_entries():
         candidate = entry.title
         paths = [
-            candidate if os.path.isabs(candidate) else os.path.join(TEMP_PATH, candidate),
+            candidate
+            if os.path.isabs(candidate)
+            else os.path.join(TEMP_PATH, candidate),
             os.path.join("/Users/mmj/Downloads/票务-json", candidate),
         ]
         config = None
@@ -388,7 +388,9 @@ def _conflict_group_summary_html() -> str:
 
     if not rows:
         return ""
-    lines = ['<div class="btb-card-note"><b>冲突组状态</b>（同组任一票档抢到后，组内其他任务自动退出）']
+    lines = [
+        '<div class="btb-card-note"><b>冲突组状态</b>（同组任一票档抢到后，组内其他任务自动退出）'
+    ]
     for key, items in rows.items():
         lines.append(f"<div>▸ {html.escape(key)}</div>")
         for item in items:
@@ -643,6 +645,7 @@ def render_task_manager_panel(task_panel):
         inputs=None,
         outputs=[refresh_token, task_panel, payment_url_bus],
     )
+
     @gr.render(inputs=group_refresh_token)
     def render_group_card(_group_value):
         group_html = _conflict_group_summary_html()

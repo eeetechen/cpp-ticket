@@ -130,7 +130,12 @@ def main() -> None:
     parser.add_argument(
         "--sku-id", default="0", help="只盯这些票档,逗号分隔;0=监控全部票档"
     )
-    parser.add_argument("--interval", type=float, default=3.0, help="轮询间隔秒数(默认3,匿名请求不吃账号额度,可放心调低)")
+    parser.add_argument(
+        "--interval",
+        type=float,
+        default=3.0,
+        help="轮询间隔秒数(默认3,匿名请求不吃账号额度,可放心调低)",
+    )
     parser.add_argument(
         "--config-file", default="", help="有票时自动拉起的抢票配置JSON路径"
     )
@@ -144,7 +149,9 @@ def main() -> None:
     parser.add_argument(
         "--launch-interval", type=int, default=3000, help="拉起任务时的抢票间隔毫秒"
     )
-    parser.add_argument("--once-if-launched", action="store_true", help="拉起抢票后退出监控")
+    parser.add_argument(
+        "--once-if-launched", action="store_true", help="拉起抢票后退出监控"
+    )
     args = parser.parse_args()
 
     python_exe = sys.executable
@@ -185,13 +192,15 @@ def main() -> None:
         except requests.HTTPError as exc:
             # 429/5xx：匿名请求的 IP 级限速。指数退避，恢复后自动回到正常节奏。
             consecutive_errors += 1
-            backoff = min(2.0 * (2 ** consecutive_errors), 120)
-            print(f"[{now}] HTTP {exc.response.status_code if exc.response else '?'} 限流/异常，退避 {backoff:.0f}s")
+            backoff = min(2.0 * (2**consecutive_errors), 120)
+            print(
+                f"[{now}] HTTP {exc.response.status_code if exc.response else '?'} 限流/异常，退避 {backoff:.0f}s"
+            )
             time.sleep(backoff)
             continue
         except Exception as exc:
             consecutive_errors += 1
-            backoff = min(2.0 * (2 ** consecutive_errors), 300)
+            backoff = min(2.0 * (2**consecutive_errors), 300)
             print(f"[{now}] 拉取失败({exc})，{backoff:.0f}s 后重试")
             time.sleep(backoff)
             continue
@@ -228,13 +237,11 @@ def main() -> None:
                 # (同场次的多个票档互斥只拉起一次,不同场次互不影响)
                 lock_key = screen.get("id")
                 target_config = (
-                    sku_config_map.get(sku_id, "") if sku_config_map else args.config_file
-                )
-                already = (
-                    lock_key in launched_locks
+                    sku_config_map.get(sku_id, "")
                     if sku_config_map
-                    else launched
+                    else args.config_file
                 )
+                already = lock_key in launched_locks if sku_config_map else launched
                 # 顺序:先拉起抢票任务(分秒必争),再发通知
                 if target_config and not already:
                     launch_buy(python_exe, target_config, args.launch_interval)

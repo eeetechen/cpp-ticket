@@ -7,6 +7,10 @@ on:
   pull_request:
     types: [opened, reopened, synchronize]
 
+concurrency:
+  group: release-drafter-${{ github.ref }}
+  cancel-in-progress: false
+
 permissions:
   contents: read
 
@@ -300,10 +304,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: release-manifest-${{ matrix.config.os.filename }}
-          path: |
-            *.zip
-            *.dmg
-            release-manifest-entry.json
+          path: release-manifest-entry.json
+          retention-days: 1
           if-no-files-found: error
 
   upload_release_manifest:
@@ -365,3 +367,22 @@ jobs:
           DRAFT_TAG: ${{ needs.update_release_draft.outputs.tag_name }}
         run: |
           gh release upload "$DRAFT_TAG" version-info.json --clobber
+
+
+  prune_release_storage:
+    name: Keep two installer versions and prune old manifest artifacts
+    needs:
+      - update_release_draft
+      - upload_release_manifest
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+      actions: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify uploaded installers and clean old storage
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DRAFT_TAG: ${{ needs.update_release_draft.outputs.tag_name }}
+        run: python3 .github/scripts/prune_release_storage.py --apply

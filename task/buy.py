@@ -623,12 +623,8 @@ def buy_stream(config: BuyConfig):
     # 停止一切登录态请求,匿名监控余量变化,发现余量立即恢复全速开抢。
     # 时长/间隔可在高级设置-杂项中配置,环境变量 BTB_FAST_PHASE_MINUTES /
     # BTB_CAMPING_INTERVAL 亦可覆盖。
-    fast_phase_seconds = max(
-        0.0, float(config.fast_phase_minutes) * 60
-    )
-    camping_interval_ms = max(
-        1000, int(config.camping_interval)
-    )
+    fast_phase_seconds = max(0.0, float(config.fast_phase_minutes) * 60)
+    camping_interval_ms = max(1000, int(config.camping_interval))
     max_tickets = max(0, int(config.max_tickets or 0))
     camping_timeout_minutes = max(0.0, float(config.camping_timeout_minutes or 0))
     # 冲突组:同项目 + 同场次(screen_id) 的所有票档互斥
@@ -691,8 +687,8 @@ def buy_stream(config: BuyConfig):
                 sku = ticket.get("id")
                 if sku is None:
                     continue
-                result[int(sku)] = (
-                    ticket.get("sale_flag_number") == 6 or bool(ticket.get("clickable"))
+                result[int(sku)] = ticket.get("sale_flag_number") == 6 or bool(
+                    ticket.get("clickable")
                 )
         return result
 
@@ -769,9 +765,7 @@ def buy_stream(config: BuyConfig):
     # 相位差永久保持。仅蹲守阶段生效（开售 2 分钟内不延迟，避免错过首波）。
     if request_interval > 0:
         _now_s = time_service.current_time_ms() / 1000
-        _is_camping = (
-            _sale_start_ts is None or _now_s >= _sale_start_ts + 120
-        )
+        _is_camping = _sale_start_ts is None or _now_s >= _sale_start_ts + 120
         if _is_camping:
             _stagger = random.uniform(0, request_interval / 1000)
             logger.info(f"回流蹲守错峰：随机延迟 {_stagger:.1f} 秒后开始发单")
@@ -830,7 +824,6 @@ def buy_stream(config: BuyConfig):
                 wins_now = ticket_sync.load_wins_today()
                 won_groups = {w.get("group_key") for w in wins_now}
                 total_ok = not (max_tickets > 0 and len(wins_now) >= max_tickets)
-                launched_sku = None
                 for sibling_sku, config_path in siblings.items():
                     if not stock_map.get(sibling_sku):
                         continue
@@ -843,7 +836,6 @@ def buy_stream(config: BuyConfig):
                     if not total_ok:
                         break
                     # 拉起对应配置的抢票任务(带登录态,立即开抢)
-                    launched_sku = sibling_sku
                     _launched_camping_groups.add(sgroup)
                     logger.info(
                         "蹲余票发现其他档位有余量: sku {} → 自动拉起对应配置抢票",
@@ -1122,9 +1114,7 @@ def buy_stream(config: BuyConfig):
                         # 加入 0~1 秒随机抖动：多任务同刻启动时会齐射请求，
                         # 抖动让各任务相位错开，请求均匀铺满间隔窗口。
                         # 注:蹲余票阶段的等待在循环顶部完成,这里始终是快节奏
-                        time.sleep(
-                            (request_interval + random.uniform(0, 1000)) / 1000
-                        )
+                        time.sleep((request_interval + random.uniform(0, 1000)) / 1000)
 
                 if (
                     result is not None
