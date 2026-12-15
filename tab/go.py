@@ -337,12 +337,12 @@ def go_start_tab():
             )
             camping_timeout_minutes_ui = gr.Number(
                 label="蹲守时间上限（分钟）",
-                value=15,
+                value=20,
                 minimum=0,
                 step=10,
                 info=(
                     "蹲余票模式最长持续分钟数，超时自动结束全部蹲守。"
-                    "0 或留空 = 不限制。默认 15 分钟。"
+                    "0 或留空 = 不限制。默认 20 分钟。"
                 ),
             )
             camping_interval_ui = gr.Number(
