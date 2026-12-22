@@ -3,74 +3,78 @@ requires = ["setuptools>=65", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "bilitickerbuy"
-version = "2.15.17"
-description = "开源的 B 站会员购辅助工具，提供命令行和 Gradio 界面"
+name = "xiaomang-ticket"
+version = "0.1.0"
+description = "开源的小芒演出抢票助手，支持 macOS 与 Windows"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { file = "LICENSE" }
-authors = [{ name = "biliTickerBuy Maintainers" }]
-keywords = ["bilibili", "tickets", "cli", "gradio", "automation"]
+authors = [{ name = "xiaomang-ticket contributors" }]
+keywords = ["xiaomang", "tickets", "xiaomang-ticket", "gradio", "automation"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: End Users/Desktop",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
     "Environment :: Console",
     "Environment :: Web Environment",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
 ]
 dependencies = [
-    "httpx[brotli,http2,socks,zstd]>=0.28.1",
-    "loguru~=0.7.2",
-    "ntplib~=0.4.0",
-    "packaging>=23.2",
-    "numpy~=1.26.4",
-    "playsound3~=3.2.2",
-    "pydantic~=2.8.2",
+    "cryptography>=42.0.0",
+    "gradio>=6.34.0,<7",
+    "loguru>=0.7.2",
+    "pillow>=10.3.0",
     "qrcode>=7.4.2",
-    "requests[socks]~=2.31.0",
-    "retry~=0.9.2",
-    "setuptools~=65.5.1",
-    "tinydb~=4.8.0",
-    "Pillow~=10.3.0",
-    "jinja2>=3.1.6",
-    "pytest>=9.0.3",
-    "textual>=8.2.7",
-    "rich>=15.0.0",
-    "tyro>=0.9.28",
-    "gradio>=6.19.0",
-    "cryptography~=48.0.0",
+    "requests[socks]>=2.31.0",
 ]
 
 [project.urls]
-Homepage = "https://github.com/mikumifa/biliTickerBuy"
-Source = "https://github.com/mikumifa/biliTickerBuy"
-Issues = "https://github.com/mikumifa/biliTickerBuy/issues"
+Homepage = "https://github.com/mengmengjiang1999/xiaomang-ticket"
+Source = "https://github.com/mengmengjiang1999/xiaomang-ticket"
 
 [project.scripts]
-btb = "main:main"
+xmt = "main:main"
 
 [tool.setuptools]
-py-modules = ["main", "app_version", "app_update"]
+py-modules = ["main", "app_version"]
 
 [tool.setuptools.data-files]
 assets = [
     "assets/style.css",
     "assets/icon.ico",
     "assets/icon.icns",
-    "assets/fail_messages.json",
+    "assets/icon.png",
 ]
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["*"]
+include = ["xiaomang*", "app_cmd*", "util*"]
 
-[tool.mypy]
-disable_error_code = ["import-untyped"]
-check_untyped_defs = true
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"app_cmd/ticker.py" = ["E402"]
+
+[tool.ruff.format]
+quote-style = "double"
 
 [dependency-groups]
 dev = [
-    "pre-commit>=4.6.0",
+    "pytest>=8.0.0",
+    "ruff>=0.6.0",
+    "pyinstaller>=6.20.0",
 ]

@@ -1,44 +1,14 @@
+"""CLI entrypoint: ``xmt`` launches the desktop UI by default."""
+
 from __future__ import annotations
 
+import argparse
+import multiprocessing
 import sys
-import warnings
-from typing import Annotated
-
-import tyro
-from starlette.exceptions import StarletteDeprecationWarning
-
-
-def _sanitize_no_proxy_for_httpx() -> None:
-    from util.env_sanitize import sanitize_no_proxy_for_httpx
-
-    sanitize_no_proxy_for_httpx()
-
-
-_sanitize_no_proxy_for_httpx()
-
-from app_cmd.buy import buy_cmd  # noqa: E402
-from app_cmd.cli_args import BuyCliArgs, TickerCliArgs  # noqa: E402
-from app_cmd.ticker import ticker_cmd  # noqa: E402
-
-warnings.filterwarnings(
-    "ignore",
-    message=r".*HTTP_422_UNPROCESSABLE_ENTITY.*",
-    category=StarletteDeprecationWarning,
-    module=r"gradio\.routes",
-)
-BuyCommand = Annotated[
-    BuyCliArgs,
-    tyro.conf.subcommand(name="buy", prefix_name=False),
-]
-UiCommand = Annotated[
-    TickerCliArgs,
-    tyro.conf.subcommand(name="ui", prefix_name=False),
-]
-CliCommand = BuyCommand | UiCommand
 
 
 def _configure_console_encoding() -> None:
-    """Make Tyro's Unicode help text safe on legacy Windows consoles."""
+    """Make Unicode output safe on legacy Windows consoles."""
 
     for stream in (sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
@@ -47,45 +17,106 @@ def _configure_console_encoding() -> None:
         try:
             reconfigure(encoding="utf-8", errors="backslashreplace")
         except (OSError, ValueError):
-            # Some embedded or redirected streams cannot be reconfigured.
             pass
 
 
-def _normalize_argv(argv: list[str]) -> list[str]:
-    normalized = [
-        "--config-file" if arg in {"-cf", "--config-file"} else arg for arg in argv
-    ]
+def _sanitize_environment() -> None:
+    from util.env_sanitize import sanitize_no_proxy_for_httpx
 
-    argv = normalized
-    if not argv:
-        return ["ui"]
-
-    first = argv[0]
-    if first in {"buy", "ui", "-h", "--help"}:
-        return argv
-
-    return ["ui", *argv]
+    sanitize_no_proxy_for_httpx()
 
 
-def _explicit_cli_flags(argv: list[str]) -> set[str]:
-    """从命令行 argv 中提取用户显式传入的 flag 集合（形如 --interval / --xxx=y）。"""
-    flags: set[str] = set()
-    for arg in argv:
-        if arg.startswith("--"):
-            flags.add(arg.split("=", 1)[0])
-    return flags
+def _configure_logging() -> None:
+    from loguru import logger
+
+    from xiaomang.store import CredentialStore
+
+    store = CredentialStore()
+    store.ensure_dir()
+    log_dir = store.root / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    logger.remove()
+    logger.add(
+        sys.stderr,
+        level="INFO",
+        colorize=False,
+        format="<green>{time:HH:mm:ss}</green> | <level>{level: <7}</level> | {message}",
+    )
+    logger.add(
+        str(log_dir / "app.log"),
+        level="INFO",
+        rotation="5 MB",
+        retention=5,
+        encoding="utf-8",
+        backtrace=False,
+        diagnose=False,
+    )
 
 
-def main() -> None:
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="xmt",
+        description="小芒抢票助手：本地 Web 界面 + 抢票执行器",
+    )
+    sub = parser.add_subparsers(dest="command")
+    ui = sub.add_parser("ui", help="启动本地浏览器界面（默认）")
+    ui.add_argument(
+        "--host",
+        "--server-name",
+        dest="host",
+        default="127.0.0.1",
+        help="监听地址（默认 127.0.0.1，仅限本机）",
+    )
+    ui.add_argument(
+        "--port",
+        type=int,
+        default=17870,
+        help="监听端口（默认 17870）",
+    )
+    ui.add_argument(
+        "--no-browser",
+        action="store_true",
+        help="启动后不自动打开浏览器",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> None:
+    # Required for PyInstaller on Windows and macOS.  Loguru/Gradio may start
+    # helper processes; without this, the frozen executable treats the helper
+    # arguments as our CLI arguments and exits with an argparse error.
+    multiprocessing.freeze_support()
     _configure_console_encoding()
-    argv = _normalize_argv(sys.argv[1:])
-    command = tyro.cli(CliCommand, args=argv)  # type: ignore
-    if isinstance(command, BuyCliArgs):
-        # buy(无头)命令下用环境变量回填未显式传入的字段：CLI > env(BTB_*) > 默认值
-        command = command.merge_env(_explicit_cli_flags(argv))
-        buy_cmd(command)
+    _sanitize_environment()
+
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if not raw:
+        raw = ["ui"]
+    elif raw[0] in {"-h", "--help", "-V", "--version"}:
+        pass
+    elif raw[0].startswith("-"):
+        raw = ["ui", *raw]
+
+    from app_version import get_app_version
+
+    if raw[0] in {"-V", "--version"}:
+        print(get_app_version())
         return
-    ticker_cmd(command)
+
+    parser = _build_parser()
+    args = parser.parse_args(raw)
+    if args.command in (None, "ui"):
+        try:
+            _configure_logging()
+        except Exception as exc:  # pragma: no cover - logging is best effort
+            print(f"日志初始化失败（不影响使用）：{exc}", file=sys.stderr)
+        from app_cmd.ticker import ui_cmd
+
+        ui_cmd(
+            server_name=args.host,
+            server_port=args.port,
+            inbrowser=not args.no_browser,
+        )
 
 
 if __name__ == "__main__":

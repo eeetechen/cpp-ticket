@@ -1,0 +1,29 @@
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.idea/
+.vscode/
+.DS_Store
+
+# local runtime data (login state, logs, QR codes, built apps)
+xmt_data*/
+data/
+logs/
+tmp/
+dist/
+build/
+*.spec.bak
+*.log
+*.egg-info/
+
+# do not accidentally commit browser cookies or user config
+cookies.json
+credentials.json
+settings.json
+
+
+# local PyInstaller cache
+.pyinstaller/

@@ -1,67 +1,138 @@
-<div align="center">
-  <a href="https://github.com/mikumifa/biliTickerBuy" target="_blank">
-    <img width="160" src="assets/icon.ico" alt="logo">
-  </a>
-  <h2 id="koishi">biliTickerBuy</h1>
+# 小芒抢票助手（xiaomang-ticket）
 
-<p>
-  <!-- GitHub Downloads -->
-  <a href="https://github.com/mikumifa/biliTickerBuy/releases">
-    <img src="https://img.shields.io/github/downloads/mikumifa/biliTickerBuy/total" alt="GitHub all releases">
-  </a>
-  <!-- GitHub Release Version -->
-  <a href="https://github.com/mikumifa/biliTickerBuy/releases">
-    <img src="https://img.shields.io/github/v/release/mikumifa/biliTickerBuy" alt="GitHub release (with filter)">
-  </a>
-  <!-- GitHub Issues -->
-  <a href="https://github.com/mikumifa/biliTickerBuy/issues">
-    <img src="https://img.shields.io/github/issues/mikumifa/biliTickerBuy" alt="GitHub issues">
-  </a>
-  <!-- GitHub Stars -->
-  <a href="https://github.com/mikumifa/biliTickerBuy/stargazers">
-    <img src="https://img.shields.io/github/stars/mikumifa/biliTickerBuy" alt="GitHub Repo stars">
-  </a>
-</p>
-<a href="https://trendshift.io/repositories/11145" target="_blank"><img src="https://trendshift.io/api/badge/repositories/11145" alt="mikumifa%2FbiliTickerBuy | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a>
+基于 `b_ticket`（其上游为 [biliTickerBuy](https://github.com/mikumifa/biliTickerBuy)）的界面、打包与
+macOS 适配思路重构出来的小芒演出抢票工具。**原 `b_ticket` 项目未被修改**，本仓库是独立 fork 的
+新项目。
 
-这是一个开源免费，简单易用的 B 站会员购辅助工具
+> 非官方工具，仅供个人学习与自用。请遵守小芒平台规则、当地法律及 [LICENSE](LICENSE) 中的
+> 非商业使用条款。使用自动化抢票可能触发平台风控，责任自负。
 
-</div>
+![界面预览](docs/screenshot.png)
 
-## 💻 快速安装
+## 功能
 
-请查看完整的 [安装指南](./docs/installation.md)。
+- 手机短信验证码登录；也支持从浏览器登录态导入 `HDCN` / `uuid`（在平台要求滑块验证时使用）。
+- 输入小芒演出链接或商品 ID 加载演出与票档，查看场次、价格、库存提示。
+- 加载实名观演人、按顺序选择观演人；支持下单预检。
+- 开售时间按北京时间（UTC+8）精确等待；可选“开售瞬间直接下单重试”或仅在有票时下单（蹲回流）。
+- 自动处理订单队列（`/order/create` → `/order/query`），必要时回退到直接下单接口。
+- 下单成功后自动获取支付宝/微信 H5 支付码并显示二维码（只生成支付信息，不会自动付款）。
+- 订单队列已提交后不会盲目重复下单；网络结果不确定时停止重试，避免重复订单。
+- macOS 与 Windows 共用一套代码；提供 PyInstaller 打包配置与 GitHub Actions 构建流程。
 
-## 👀 使用说明书
+## 快速使用
 
-前往飞书： https://n1x87b5cqay.feishu.cn/wiki/Eg4xwt3Dbiah02k1WqOcVk2YnMd
+### 直接下载桌面版
 
-## ❗ 项目问题
+在仓库的 **Releases** 页面下载对应平台压缩包：
 
-程序使用问题： [点此链接前往 discussions](https://github.com/mikumifa/biliTickerBuy/discussions)
+| 平台 | 文件 |
+| --- | --- |
+| macOS Apple Silicon | `xiaomang-ticket-macos-arm64.zip` |
+| macOS Intel | `xiaomang-ticket-macos-x64.zip` |
+| Windows x64 | `xiaomang-ticket-windows-x64.zip` |
 
-反馈程序 BUG 或者提新功能建议： [点此链接向项目提出反馈 BUG](https://github.com/mikumifa/biliTickerBuy/issues/new/choose)
+- macOS：解压后把 `XiaomangTicket.app` 拖入“应用程序”。未签名应用首次打开如被拦截，请右键选择
+  “打开”，或在“系统设置 → 隐私与安全性”中允许。
+- Windows：解压后运行 `XiaomangTicket.exe`。如被 SmartScreen 拦截，可选择“更多信息 → 仍要运行”。
+- 启动后会自动打开本地页面 `http://127.0.0.1:17870`。程序不会上传登录态到任何第三方服务。
 
-## Related Work
+更详细的平台说明、端口/数据目录和从源码构建方法见 [PLATFORMS.md](PLATFORMS.md)。
 
-Skill版本：https://github.com/mikumifa/biliTickerSkill
+### 从源码运行（macOS / Windows）
 
-分布式版本：https://github.com/mikumifa/biliTickerStorm
+需要 Python 3.11 或 3.12。
 
-## 📩 免责声明
-本项目遵循 PolyForm Noncommercial License 1.0.0 许可协议，仅供个人学习与研究使用。未经作者书面授权，不得用于任何商业用途、商业服务、代抢服务或其他营利行为。严禁将本项目用于违法行为或违反相关平台规则的用途。由此产生的一切后果均由使用者自行承担，与作者无关。
-若您 fork 或使用本项目，请务必遵守相关法律法规与目标平台规则。
-## 🛡️ 平台尊重声明
-本项目在设计时严格遵循「非侵入式」原则，避免对目标服务器（如 Bilibili）造成任何干扰。
-如本项目中存在侵犯 Bilibili 公司合法权益的内容，请通过邮箱 [1055069518@qq.com](mailto:1055069518@qq.com) 与我联系，我将第一时间下架相关内容并删除本仓库。对此造成的不便，我深表歉意，感谢您的理解与包容。
+```bash
+# macOS / Linux
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -e .
+.venv/bin/python main.py ui
 
-## 🤩 项目贡献者
+# Windows PowerShell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e .
+.\.venv\Scripts\python.exe main.py ui
+```
 
-<a href="https://github.com/mikumifa/biliTickerBuy/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=mikumifa/biliTickerBuy&preview=true&max=&columns=" />
-</a>
-<br /><br />
+也可以安装命令行入口：
 
-## ⭐️ Star History
+```bash
+.venv/bin/pip install -e .
+.venv/bin/xmt ui
+```
 
-[![Star History Chart](https://api.star-history.com/svg?repos=mikumifa/biliTickerBuy&type=Date)](https://www.star-history.com/#mikumifa/biliTickerBuy&Date)
+常用参数：
+
+```text
+xmt ui --port 17870          # 指定端口
+xmt ui --no-browser          # 不自动打开浏览器
+xmt ui --host 127.0.0.1      # 默认只监听本机
+xmt --version
+```
+
+## 使用步骤
+
+1. **登录**：在“账号登录”输入手机号并获取验证码。若触发滑块验证，在浏览器登录
+   `https://m.ecom.mgtv.com/login` 后，将 `HDCN` 和 `uuid` cookie（或整段 cookie）导入。
+2. **加载演出**：在“演出与票档”粘贴小芒演出链接/ID，点击“加载演出”，选择票档和数量。
+3. **选择实名观演人**：点击“刷新观演人”，勾选观演人。多选时按顺序使用 `idcard_ids`，
+   开售后观演人信息通常无法修改。
+4. **设置开售时间**：在“开始抢票”填写开售时间（格式 `2026-12-31 20:00:00`，北京时间）。
+   留空时若商品页含开售倒计时，会按倒计时等待，否则立即运行。
+5. **开始抢票**：程序会先做订单预检，再提交订单。成功后请立即支付。
+
+抢票前请先在小芒 App/网页中完成实名认证、添加常用观演人；如活动需要预填备注/抢票信息，
+请先在官方页面完成“抢票设置”。
+
+## 当前限制
+
+- 不支持自动破解滑块/图形验证码。遇到平台要求验证时，请先在浏览器登录/操作后再导入最新登录态。
+- 不自动付款；支付码可能因支付渠道、风控或订单状态而生成失败，订单仍会保留。
+- 不支持选座、优惠券/红包、拼团、定金预售、加购赠品等非标准流程；不保证所有活动都能下单。
+- 强制自定义备注/图片类信息暂不提供填写界面，但会尝试使用官方“抢票设置”中已保存的预填值。
+- 仅支持单任务；停止时若订单已提交到队列，会等待当前队列结果，避免丢单。
+- 接口来自小芒 H5 端逆向，平台更新后可能需要调整；请理性设置重试间隔。
+
+## 开发与测试
+
+```bash
+.venv/bin/python -m pip install -e . pytest ruff
+.venv/bin/python -m pytest tests -q
+.venv/bin/ruff check .
+```
+
+测试覆盖请求签名、登录参数 AES 加密、订单队列/回退逻辑、订单载荷与本地凭据存储；不依赖真实账号。
+接口细节与逆向说明见 [docs/API.md](docs/API.md)。
+
+### 自行打包
+
+GitHub Actions 的 `Build desktop apps` 工作流会在 push `v*` tag 或手动触发时构建 Windows x64、
+macOS arm64、macOS x64 三个发行包，并上传为 Actions artifact；带 tag 时自动创建 GitHub Release。
+本地 macOS 可执行：
+
+```bash
+.venv/bin/pip install "pyinstaller~=6.20.0"
+.venv/bin/pyinstaller main.spec
+```
+
+## 项目结构
+
+```text
+main.py                 CLI 入口（默认 ui）
+app_cmd/ticker.py       Gradio 界面与事件处理
+xiaomang/client.py      小芒 HTTP 客户端与签名请求
+xiaomang/crypto.py      xm_dig_v1 / dysign / masign / AES
+xiaomang/orders.py      订单预检结果 → 下单载荷
+xiaomang/runner.py      定时、库存/队列、重试与支付码
+xiaomang/store.py       本机登录态/设置保存
+tests/                  单元测试与公开 API 样例
+```
+
+## 致谢与许可
+
+- 上游 B 站项目：[biliTickerBuy](https://github.com/mikumifa/biliTickerBuy)
+- 本项目的直接 fork 来源：`b_ticket`（macOS 适配版）
+- 许可证：[PolyForm Noncommercial License 1.0.0](LICENSE)，请保留原许可与版权声明。
+
+本项目与小芒/芒果 TV 官方无关联。平台名称、接口与页面内容的相关权利归其各自权利人所有。

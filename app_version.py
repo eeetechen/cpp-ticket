@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
+import sys
+import tomllib
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-import sys
-
-import tomllib
 
 
 def _read_pyproject_version() -> str:
@@ -29,6 +28,6 @@ def _read_pyproject_version() -> str:
 def get_app_version() -> str:
     """Return the installed package version, falling back to pyproject.toml."""
     try:
-        return version("bilitickerbuy")
+        return version("xiaomang-ticket")
     except PackageNotFoundError:
         return _read_pyproject_version()

@@ -1,3 +1,1 @@
-"""
-Command-line entrypoints for biliTickerBuy.
-"""
+"""Command-line entrypoints for the Xiaomang ticket helper."""
