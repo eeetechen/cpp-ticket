@@ -116,6 +116,26 @@ body.dark .gradio-container {
     opacity: 1 !important;
 }
 
+/* 3b) 聚焦态：浏览器原生焦点框（Safari/Firefox 的 :focus outline）会画成
+ * 近黑色方框，这里统一去掉，改成与主题一致的橙色描边 + 柔和光晕。
+ * 复选框/单选/滑块保留原生焦点样式以保证可访问性。 */
+.gradio-container input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+.gradio-container textarea,
+.gradio-container select {
+    outline: none !important;
+}
+
+.gradio-container input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus,
+.gradio-container input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus-visible,
+.gradio-container textarea:focus,
+.gradio-container textarea:focus-visible,
+.gradio-container select:focus,
+.gradio-container select:focus-visible {
+    outline: none !important;
+    border-color: #c2410c !important;
+    box-shadow: 0 0 0 3px rgba(194, 65, 12, 0.16) !important;
+}
+
 .gradio-container label,
 .gradio-container .label,
 .gradio-container .wrap {
