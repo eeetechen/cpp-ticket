@@ -145,7 +145,7 @@ def _account_html() -> str:
     return (
         '<div class="xm-account-card">'
         f"✅ 已登录：<strong>{nickname}</strong> · {phone}"
-        f"<span style=\"color:#7c8797\"> · uuid {uuid_part}</span>"
+        f"<span style=\"color:#4b5563\"> · uuid {uuid_part}</span>"
         "</div>"
     )
 
@@ -283,39 +283,35 @@ def _load_event_viewers(
 def _load_product(
     goods_input: str,
     quantity: int,
-) -> tuple[str, Any, Any, str]:
+) -> tuple[str, Any, Any, str, str]:
+    """Load a ticket product and auto-fill the sale-start time when published."""
+
+    def _error(message: str) -> tuple[str, Any, Any, str, str]:
+        return (
+            message,
+            gr.update(choices=[], value=None),
+            gr.update(choices=[], value=None),
+            "",
+            "",
+        )
+
     try:
         goods_id, preferred_sku = parse_event_link(goods_input)
     except ValueError as exc:
-        return f"❌ {_e(exc)}", gr.update(choices=[], value=None), gr.update(
-            choices=[], value=None
-        ), ""
+        return _error(f"❌ {_e(exc)}")
     credentials = STORE.load()
     client = XiaomangClient(credentials)
     try:
         product = client.get_product(goods_id)
     except XiaomangError as exc:
-        return (
-            f"❌ 加载演出失败：{_e(exc)}",
-            gr.update(choices=[], value=None),
-            gr.update(choices=[], value=None),
-            "",
-        )
+        return _error(f"❌ 加载演出失败：{_e(exc)}")
     if not product.is_ticket:
-        return (
+        return _error(
             f"❌ 商品 {goods_id} 不是演出票务商品（type={product.goods_type}），"
-            "请粘贴小芒演出商品链接或商品 ID。",
-            gr.update(choices=[], value=None),
-            gr.update(choices=[], value=None),
-            "",
+            "请粘贴小芒演出商品链接或商品 ID。"
         )
     if not product.skus:
-        return (
-            f"❌ {_e(product.goods_name)} 没有可用票档。",
-            gr.update(choices=[], value=None),
-            gr.update(choices=[], value=None),
-            "",
-        )
+        return _error(f"❌ {_e(product.goods_name)} 没有可用票档。")
 
     choices = [(sku.label, str(sku.sku_id)) for sku in product.skus]
     available = product.available_skus()
@@ -326,8 +322,30 @@ def _load_product(
     else:
         selected = product.skus[0]
 
+    # Auto-fill the sale-start time from the product payload.  Priority:
+    # 1) absolute ``online_time_ms``; 2) ``status=-4`` countdown
+    # (``online_time_sec`` measured against ``server_time_int``).
+    sale_ms = product.sale_start_ms()
+    start_text = ""
+    if sale_ms is not None and sale_ms > time.time() * 1000:
+        start_text = product.format_sale_start(sale_ms)
+        start_note = (
+            f"✅ 已根据商品信息自动填写开售时间：**{start_text}**（北京时间），"
+            "可在「开始抢票」页手动修改。"
+        )
+    elif sale_ms is not None:
+        start_note = (
+            "ℹ️ 商品信息中的开售时间已过，开售时间留空（将立即运行）。"
+        )
+    else:
+        start_note = (
+            "ℹ️ 商品未提供开售时间（可能已在售），开售时间留空表示立即运行；"
+            "如平台页面显示开售倒计时，也可手动填写。"
+        )
+
     event_markdown = (
         product.describe()
+        + f"\n\n{start_note}"
         + "\n\n> 票档库存/状态来自小芒页面接口，可能在下单前变化；开售时间以平台实际页面为准。"
     )
     viewer_update, viewer_info = _viewer_widgets(
@@ -344,6 +362,7 @@ def _load_product(
         gr.update(choices=choices, value=str(selected.sku_id)),
         viewer_update,
         viewer_info,
+        start_text,
     )
 
 
@@ -1068,12 +1087,24 @@ def ui_cmd(
         load_button.click(
             fn=_load_product,
             inputs=[goods_input, quantity],
-            outputs=[event_info, sku_dropdown, viewers_dropdown, viewer_info],
+            outputs=[
+                event_info,
+                sku_dropdown,
+                viewers_dropdown,
+                viewer_info,
+                start_time_input,
+            ],
         )
         goods_input.submit(
             fn=_load_product,
             inputs=[goods_input, quantity],
-            outputs=[event_info, sku_dropdown, viewers_dropdown, viewer_info],
+            outputs=[
+                event_info,
+                sku_dropdown,
+                viewers_dropdown,
+                viewer_info,
+                start_time_input,
+            ],
         )
         refresh_viewers_button.click(
             fn=_refresh_viewers,

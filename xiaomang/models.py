@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import asdict, dataclass, field
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .constants import (
@@ -12,6 +14,8 @@ from .constants import (
     ORDER_DETAIL_URL,
     SUPPORTED_GOODS_TYPES,
 )
+
+CN_DISPLAY_TZ = timezone(timedelta(hours=8), name="Asia/Shanghai")
 
 
 def _text(value: Any, default: str = "") -> str:
@@ -186,6 +190,7 @@ class TicketProduct:
     sale_text: str
     online_time_sec: int
     server_time_ms: int
+    online_time_ms: int = 0
     ticket_info: dict[str, Any] = field(default_factory=dict)
     skus: list[TicketSku] = field(default_factory=list)
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
@@ -218,6 +223,36 @@ class TicketProduct:
         per_ticket = _int(self.ticket_info.get("idcard_buy_num"))
         return scope > 0 or per_ticket > 0
 
+    def sale_start_ms(self) -> int | None:
+        """Absolute sale-start timestamp (epoch ms) when the platform publishes it.
+
+        The H5 client renders “MM月DD日 HH:mm 开抢” from ``online_time_ms`` and
+        shows a live countdown from ``online_time_sec`` while ``status == -4``.
+        Returns ``None`` when the product gives no sale-time information (for
+        example it is already on sale).
+        """
+
+        if self.online_time_ms > 0:
+            ms = self.online_time_ms
+            # Defensive: accept payloads that report seconds instead of ms.
+            if ms < 10**12:
+                ms *= 1000
+            return int(ms)
+        if self.status == -4 and self.online_time_sec > 0:
+            base = (
+                self.server_time_ms
+                if self.server_time_ms > 0
+                else int(time.time() * 1000)
+            )
+            return int(base + self.online_time_sec * 1000)
+        return None
+
+    @staticmethod
+    def format_sale_start(ms: int) -> str:
+        return datetime.fromtimestamp(ms / 1000, CN_DISPLAY_TZ).strftime(
+            "%Y-%m-%d %H:%M:%S"
+        )
+
     def find_sku(self, sku_id: int | str) -> TicketSku | None:
         try:
             target = int(str(sku_id).strip())
@@ -244,7 +279,10 @@ class TicketProduct:
             lines.append(f"- 票档价格：{price}")
         status_text = self.sale_text or ("在售" if self.status == 0 else "状态未知")
         lines.append(f"- 商品状态：`{self.status}` {status_text}")
-        if self.online_time_sec > 0:
+        sale_ms = self.sale_start_ms()
+        if sale_ms:
+            lines.append(f"- 开售时间（北京时间）：{self.format_sale_start(sale_ms)}")
+        elif self.online_time_sec > 0:
             lines.append(f"- 页面倒计时：约 {self.online_time_sec} 秒后开售")
         if self.skus:
             lines.append("")
@@ -272,6 +310,7 @@ class TicketProduct:
             sale_text=_text(data.get("sale_text")),
             online_time_sec=_int(data.get("online_time_sec")),
             server_time_ms=_int(data.get("server_time_int")),
+            online_time_ms=_int(data.get("online_time_ms")),
             ticket_info=dict(data.get("ticket_info") or {}),
             skus=skus,
             raw=dict(data),

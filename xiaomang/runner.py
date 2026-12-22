@@ -314,12 +314,18 @@ class TicketRunner:
         configured = parse_start_time(self.config.start_time)
         if configured is not None:
             return configured
-        if product.status == -4 and product.online_time_sec > 0:
-            target = self.client.server_now_ms() + product.online_time_sec * 1000.0
-            self._log(
-                f"未填写开售时间，按商品页倒计时（{product.online_time_sec} 秒）等待"
-            )
-            return target
+        sale_ms = product.sale_start_ms()
+        if sale_ms is not None:
+            if sale_ms > self.client.server_now_ms():
+                self._log(
+                    "开售时间来自商品信息："
+                    + datetime.fromtimestamp(sale_ms / 1000, CN_TZ).strftime(
+                        "%Y-%m-%d %H:%M:%S"
+                    )
+                )
+                return float(sale_ms)
+            self._log("商品信息中的开售时间已过，立即运行")
+            return None
         return None
 
     def _try_precheck(self) -> None:

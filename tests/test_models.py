@@ -52,3 +52,35 @@ def test_order_response_wrappers():
     nested = {"code": 200, "data": direct}
     assert parse_order_details(nested).order_id == "O-1"
     assert parse_order_details(None).order_id == ""
+
+
+def test_sale_start_from_absolute_online_time_ms():
+    data = _load("product_onsale.json")
+    data["online_time_ms"] = 1798718400000  # 2026-12-31 20:00:00 +08:00
+    product = TicketProduct.from_api(data)
+    assert product.sale_start_ms() == 1798718400000
+    assert product.format_sale_start(1798718400000) == "2026-12-31 20:00:00"
+    assert "2026-12-31 20:00:00" in product.describe()
+
+
+def test_sale_start_from_seconds_payload_variant():
+    data = _load("product_onsale.json")
+    data["online_time_ms"] = 1798718400  # seconds instead of ms
+    product = TicketProduct.from_api(data)
+    assert product.sale_start_ms() == 1798718400000
+
+
+def test_sale_start_from_status_countdown():
+    data = _load("product_onsale.json")
+    data["status"] = -4
+    data["online_time_sec"] = 300
+    data["server_time_int"] = 1798718100000
+    data.pop("online_time_ms", None)
+    product = TicketProduct.from_api(data)
+    assert product.sale_start_ms() == 1798718100000 + 300 * 1000
+
+
+def test_sale_start_none_when_already_on_sale():
+    product = TicketProduct.from_api(_load("product_onsale.json"))
+    assert product.sale_start_ms() is None
+    assert "开售时间" not in product.describe()

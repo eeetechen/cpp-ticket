@@ -1,23 +1,146 @@
+/*
+ * 小芒抢票助手 — 高对比浅色主题
+ *
+ * 设计目标：无论系统/浏览器是否处于深色模式，界面文字始终是深色、背景始终
+ * 是浅色（强制 color-scheme: light 并钉住 Gradio 的主题变量），避免出现
+ * “白字浅底看不清”的情况。橙色只作为强调色用于按钮、徽标和高亮。
+ */
+
 :root {
-    --xm-orange: #ff7a18;
-    --xm-deep-orange: #e85d04;
-    --xm-green: #1f9d63;
-    --xm-ink: #1e2530;
-    --xm-muted: #6b7482;
-    --xm-line: rgba(120, 130, 145, 0.18);
+    --xm-orange: #ea580c;
+    --xm-orange-strong: #c2410c;
+    --xm-orange-soft: #fff7ed;
+    --xm-green: #047857;
+    --xm-green-soft: #ecfdf5;
+    --xm-ink: #111827;
+    --xm-muted: #4b5563;
+    --xm-faint: #4b5563;
+    --xm-line: #e5e7eb;
     --xm-panel: #ffffff;
-    --xm-panel-soft: #fff8f1;
-    --xm-page: #f6f2ec;
-    --xm-shadow: 0 18px 48px rgba(72, 46, 17, 0.09);
+    --xm-page: #f3f4f6;
+    --xm-shadow: 0 10px 30px rgba(17, 24, 39, 0.08);
+}
+
+/* 1) 强制浅色渲染，阻止系统深色模式把原生控件和文字翻白 */
+html,
+body {
+    color-scheme: light !important;
+}
+
+/* 2) 钉住 Gradio 主题变量：组件文字/背景/边框全部使用高对比浅色值 */
+.gradio-container,
+.gradio-container.dark,
+html.dark .gradio-container,
+body.dark .gradio-container {
+    color-scheme: light !important;
+    color: var(--xm-ink) !important;
+
+    --body-text-color: #111827;
+    --body-text-color-subtle: #4b5563;
+    --body-background-fill: #f3f4f6;
+    --body-text-color-on-fill: #ffffff;
+    --text-color: #111827;
+    --text-color-subtle: #4b5563;
+
+    --input-background-fill: #ffffff;
+    --input-background-fill-hover: #f9fafb;
+    --input-text-color: #111827;
+    --input-placeholder-color: #6b7280;
+    --input-border-color: #d1d5db;
+    --input-border-color-hover: #9ca3af;
+    --input-border-color-focus: #ea580c;
+
+    --block-background-fill: #ffffff;
+    --block-background-fill-hover: #f9fafb;
+    --block-border-color: #e5e7eb;
+    --block-border-color-hover: #d1d5db;
+    --block-label-text-color: #374151;
+    --block-title-text-color: #111827;
+    --block-title-text-color-subtle: #4b5563;
+    --block-secondary-text-color: #4b5563;
+    /* Gradio's default #bbbbc2 is unreadable on white. */
+    --block-info-text-color: #4b5563;
+
+    --background-fill-primary: #ffffff;
+    --background-fill-secondary: #f3f4f6;
+    --background-fill-fat: #ffffff;
+    --background-fill-transparent: transparent;
+
+    --link-text-color: #c2410c;
+    --link-text-color-active: #9a3412;
+    --link-text-color-hover: #9a3412;
+
+    --tab-text-color: #4b5563;
+    --tab-active-text-color: #111827;
+    --tab-background-fill: transparent;
+    --tab-active-background-fill: #ffffff;
+    --tab-border-color: #e5e7eb;
+
+    --button-primary-background-fill: #c2410c;
+    --button-primary-background-fill-hover: #9a3412;
+    --button-primary-text-color: #ffffff;
+    --button-primary-border-color: #c2410c;
+    --button-secondary-background-fill: #ffffff;
+    --button-secondary-background-fill-hover: #f3f4f6;
+    --button-secondary-text-color: #111827;
+    --button-secondary-border-color: #d1d5db;
+    --button-stop-background-fill: #dc2626;
+    --button-stop-background-fill-hover: #b91c1c;
+    --button-stop-text-color: #ffffff;
+
+    --checkbox-background-color: #ffffff;
+    --checkbox-background-color-border: #9ca3af;
+    --checkbox-background-color-checked: #ea580c;
+    --checkbox-label-text-color: #111827;
+
+    --table-text-color: #111827;
+    --table-header-text-color: #111827;
+    --table-border-color: #e5e7eb;
+    --table-row-background-fill: #ffffff;
+    --table-odd-background-fill: #f9fafb;
+
+    --error-text-color: #b91c1c;
+    --error-background-fill: #fef2f2;
+    --error-border-color: #fecaca;
+    --error-text-color-on-fill: #ffffff;
+    --success-text-color: #047857;
+    --success-background-fill: #ecfdf5;
+    --warning-text-color: #92400e;
+    --warning-background-fill: #fffbeb;
+}
+
+/* 3) 占位符与提示文字的最小对比度保证 */
+.gradio-container input::placeholder,
+.gradio-container textarea::placeholder {
+    color: #6b7280 !important;
+    opacity: 1 !important;
+}
+
+.gradio-container label,
+.gradio-container .label,
+.gradio-container .wrap {
+    color: #111827;
+}
+
+.gradio-container .prose,
+.gradio-container .markdown,
+.gradio-container .markdown p,
+.gradio-container .markdown li,
+.gradio-container .markdown td,
+.gradio-container .markdown th {
+    color: #111827;
+}
+
+.gradio-container .prose :where(a):not(:hover),
+.gradio-container .markdown a {
+    color: #c2410c;
 }
 
 body,
 body > .gradio-container,
 .gradio-container {
-    background:
-        radial-gradient(circle at 12% 0%, rgba(255, 163, 72, 0.18), transparent 34rem),
-        radial-gradient(circle at 96% 6%, rgba(255, 105, 24, 0.11), transparent 30rem),
-        var(--xm-page) !important;
+    background: var(--xm-page) !important;
+    color: #111827 !important;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
         "Hiragino Sans GB", "Microsoft YaHei", sans-serif !important;
 }
@@ -32,29 +155,30 @@ body > .gradio-container,
     gap: 18px;
 }
 
+/* 4) 头图：深色底 + 白字，任何模式下都清晰 */
 .xm-hero {
     position: relative;
     display: flex;
     justify-content: space-between;
     gap: 28px;
     overflow: hidden;
-    padding: 32px 34px 28px;
-    border-radius: 28px;
-    color: #fff;
+    padding: 30px 34px 26px;
+    border-radius: 24px;
+    color: #ffffff;
     background:
-        radial-gradient(circle at 92% 16%, rgba(255, 255, 255, 0.22), transparent 16rem),
-        linear-gradient(132deg, #ff9a3f 0%, #ff7a18 44%, #e85d04 100%);
-    box-shadow: 0 22px 55px rgba(232, 93, 4, 0.22);
+        radial-gradient(circle at 90% 10%, rgba(234, 88, 12, 0.35), transparent 22rem),
+        linear-gradient(135deg, #1f2937 0%, #111827 60%, #0f172a 100%);
+    box-shadow: var(--xm-shadow);
 }
 
 .xm-hero::after {
     content: "";
     position: absolute;
-    width: 360px;
-    height: 360px;
-    right: -140px;
-    bottom: -230px;
-    border: 1px solid rgba(255, 255, 255, 0.22);
+    width: 340px;
+    height: 340px;
+    right: -130px;
+    bottom: -220px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
     border-radius: 50%;
 }
 
@@ -62,55 +186,54 @@ body > .gradio-container,
     font-size: 13px;
     font-weight: 700;
     letter-spacing: 0.16em;
-    color: rgba(255, 255, 255, 0.8);
+    color: #fb923c;
     text-transform: uppercase;
 }
 
 .xm-hero h1 {
     margin: 8px 0 6px !important;
-    font-size: clamp(30px, 5vw, 46px) !important;
-    line-height: 1.14 !important;
-    letter-spacing: -0.03em;
-    color: #fff !important;
+    font-size: clamp(30px, 5vw, 44px) !important;
+    line-height: 1.15 !important;
+    letter-spacing: -0.02em;
+    color: #ffffff !important;
 }
 
 .xm-hero__sub {
     max-width: 720px;
     margin: 0;
-    color: rgba(255, 255, 255, 0.88);
+    color: #e5e7eb;
     font-size: 14px;
-    line-height: 1.7;
+    line-height: 1.75;
 }
 
 .xm-hero__pills {
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
-    margin-top: 18px;
+    margin-top: 16px;
 }
 
 .xm-pill {
     display: inline-flex;
     align-items: center;
-    padding: 4px 10px;
-    border: 1px solid rgba(255, 255, 255, 0.32);
+    padding: 4px 11px;
+    border: 1px solid #4b5563;
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.13);
-    color: #fff;
+    background: rgba(255, 255, 255, 0.08);
+    color: #f3f4f6;
     font-size: 12px;
     font-weight: 600;
-    backdrop-filter: blur(4px);
 }
 
 .xm-hero__logo {
     align-self: center;
     flex: 0 0 auto;
-    width: 126px;
-    height: 126px;
-    padding: 10px;
-    border-radius: 30px;
-    background: rgba(255, 255, 255, 0.92);
-    box-shadow: 0 16px 32px rgba(115, 45, 0, 0.22);
+    width: 118px;
+    height: 118px;
+    padding: 9px;
+    border-radius: 26px;
+    background: #ffffff;
+    box-shadow: 0 14px 30px rgba(0, 0, 0, 0.35);
     transform: rotate(3deg);
 }
 
@@ -119,44 +242,58 @@ body > .gradio-container,
     width: 100%;
     height: 100%;
     object-fit: contain;
-    border-radius: 22px;
+    border-radius: 20px;
 }
 
-.xm-tabs .tab-nav,
-.xm-top-tabs .tab-nav {
-    gap: 6px;
+/* 5) 标签页 */
+.xm-top-tabs .tab-nav,
+.xm-tabs .tab-nav {
+    gap: 4px;
     border-bottom: 1px solid var(--xm-line);
 }
 
-.xm-tabs .tab-nav button,
-.xm-top-tabs .tab-nav button {
+.xm-top-tabs .tab-nav button,
+.xm-tabs .tab-nav button {
     border: 0 !important;
-    border-radius: 11px 11px 0 0 !important;
+    border-radius: 10px 10px 0 0 !important;
+    color: #4b5563 !important;
     font-weight: 600;
 }
 
+/* Gradio 6 tab buttons carry role="tab" + .selected; match them directly so
+ * the rule does not depend on the (version-specific) tab-nav wrapper. */
+.xm-top-tabs button[role="tab"].selected,
+.xm-tabs button[role="tab"].selected,
+button[role="tab"].selected,
+button[role="tab"][aria-selected="true"] {
+    color: #111827 !important;
+    box-shadow: inset 0 -2px 0 var(--xm-orange);
+}
+
+/* 6) 卡片与信息块 */
 .xm-panel {
     padding: 20px 22px !important;
     border: 1px solid var(--xm-line) !important;
-    border-radius: 20px !important;
+    border-radius: 18px !important;
     background: var(--xm-panel) !important;
     box-shadow: var(--xm-shadow);
 }
 
 .xm-panel--soft {
-    background: linear-gradient(155deg, #fffaf4, #fff2e2) !important;
+    background: var(--xm-orange-soft) !important;
 }
 
 .xm-panel h2,
-.xm-panel h3 {
+.xm-panel h3,
+.xm-panel h4 {
     color: var(--xm-ink);
-    letter-spacing: -0.02em;
+    letter-spacing: -0.01em;
 }
 
 .xm-kicker {
     display: inline-block;
     margin-bottom: 4px;
-    color: var(--xm-deep-orange);
+    color: var(--xm-orange-strong);
     font-size: 12px;
     font-weight: 800;
     letter-spacing: 0.12em;
@@ -166,43 +303,55 @@ body > .gradio-container,
 .xm-note {
     color: var(--xm-muted);
     font-size: 13px;
-    line-height: 1.7;
+    line-height: 1.75;
 }
 
 .xm-warning {
     padding: 12px 14px;
     border-left: 3px solid var(--xm-orange);
     border-radius: 10px;
-    background: #fff6eb;
-    color: #7a410d;
+    background: var(--xm-orange-soft);
+    color: #7c2d12;
     font-size: 13px;
-    line-height: 1.7;
+    line-height: 1.75;
 }
 
 .xm-account-card {
     padding: 16px 18px !important;
-    border: 1px solid rgba(31, 157, 99, 0.25) !important;
-    border-radius: 16px !important;
-    background: linear-gradient(135deg, #f3fff8, #e9fbf0) !important;
+    border: 1px solid #a7f3d0 !important;
+    border-radius: 14px !important;
+    background: var(--xm-green-soft) !important;
+    color: #064e3b;
     font-size: 14px;
+    line-height: 1.7;
 }
 
 .xm-account-card--empty {
-    border-color: rgba(255, 122, 24, 0.25) !important;
-    background: #fff8f1 !important;
+    border-color: #fed7aa !important;
+    background: var(--xm-orange-soft) !important;
+    color: #7c2d12;
 }
 
 .xm-event {
-    border: 1px dashed rgba(255, 122, 24, 0.36) !important;
-    border-radius: 16px !important;
-    background: #fffdf9 !important;
+    border: 1px dashed #fdba74 !important;
+    border-radius: 14px !important;
+    background: #fffbf5 !important;
+    color: #111827;
+}
+
+.xm-event table {
+    color: #111827;
+}
+
+.xm-event th {
+    color: #111827;
 }
 
 .xm-primary-btn {
     min-height: 44px;
     font-weight: 700 !important;
     border-radius: 12px !important;
-    box-shadow: 0 8px 20px rgba(232, 93, 4, 0.18);
+    box-shadow: 0 6px 16px rgba(234, 88, 12, 0.25);
 }
 
 .xm-stop-btn {
@@ -211,104 +360,136 @@ body > .gradio-container,
     border-radius: 12px !important;
 }
 
+/* Gradio's stop variant hard-codes #ef4444 (only 3.8:1 with white). */
+.gradio-container button.stop,
+.gradio-container button.stop:hover {
+    background: #b91c1c !important;
+    border-color: #b91c1c !important;
+    color: #ffffff !important;
+}
+
+/* Gradio's accordion label (button.label-wrap > span) hard-codes a light
+ * color in dark mode. */
+.gr-accordion .label-wrap,
+.gr-accordion .label-wrap * {
+    color: #111827 !important;
+}
+
+/* 7) 运行状态与结果 */
 .xm-run-status {
     padding: 16px 18px !important;
-    border-radius: 16px !important;
     border: 1px solid var(--xm-line) !important;
-    background: var(--xm-panel) !important;
+    border-radius: 14px !important;
+    background: #ffffff !important;
+    color: #111827;
     line-height: 1.75;
 }
 
 .xm-run-status--running {
-    border-color: rgba(255, 122, 24, 0.38) !important;
-    background: #fff8ef !important;
+    border-color: #fdba74 !important;
+    background: var(--xm-orange-soft) !important;
+    color: #7c2d12;
 }
 
 .xm-result {
     padding: 18px 20px !important;
-    border-radius: 18px !important;
     border: 1px solid var(--xm-line) !important;
-    background: var(--xm-panel) !important;
+    border-radius: 16px !important;
+    background: #ffffff !important;
+    color: #111827;
     line-height: 1.75;
 }
 
 .xm-result--success {
-    border-color: rgba(31, 157, 99, 0.36) !important;
-    background: #f2fff8 !important;
+    border-color: #a7f3d0 !important;
+    background: var(--xm-green-soft) !important;
+    color: #064e3b;
+}
+
+.xm-result--success code {
+    color: #065f46;
+    background: #d1fae5;
 }
 
 .xm-result--failed {
-    border-color: rgba(217, 53, 53, 0.3) !important;
-    background: #fff4f2 !important;
+    border-color: #fecaca !important;
+    background: #fef2f2 !important;
+    color: #7f1d1d;
 }
 
+/* 8) 日志（保留深色终端风格，浅色文字高对比） */
 .xm-log textarea {
     min-height: 290px;
     border-radius: 14px !important;
-    background: #111722 !important;
-    color: #dfe7f3 !important;
+    background: #111827 !important;
+    color: #f3f4f6 !important;
     font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace !important;
     font-size: 12px !important;
     line-height: 1.65 !important;
 }
 
+.xm-log textarea::placeholder {
+    color: #9ca3af !important;
+}
+
 .xm-qr {
     border: 1px solid var(--xm-line) !important;
-    border-radius: 18px !important;
-    background: #fff !important;
+    border-radius: 16px !important;
+    background: #ffffff !important;
     padding: 10px !important;
 }
 
 .xm-footer {
     margin: 10px 0 0;
-    color: var(--xm-muted);
+    color: var(--xm-faint);
     font-size: 12px;
     line-height: 1.7;
     text-align: center;
 }
 
 .xm-footer a {
-    color: var(--xm-deep-orange);
+    color: var(--xm-orange-strong);
 }
 
+.xm-tips h2,
 .xm-tips h3 {
-    margin-top: 18px;
+    color: #111827;
+}
+
+.xm-tips p,
+.xm-tips li {
+    color: #1f2937;
+    line-height: 1.8;
 }
 
 .xm-tips code {
     padding: 2px 5px;
     border-radius: 5px;
-    background: #f4eee6;
-    color: #92400e;
+    background: #f3f4f6;
+    color: #9a3412;
+}
+
+/* 深色模式下也保持浅色卡片（变量已在上面钉住，这里兜底文字颜色） */
+.dark .xm-panel,
+.dark .xm-run-status,
+.dark .xm-result,
+.dark .xm-event,
+.dark .xm-account-card,
+.dark .xm-warning,
+.dark .xm-note,
+.dark .xm-footer,
+.dark .xm-tips p,
+.dark .xm-tips li,
+.dark .xm-tips h2,
+.dark .xm-tips h3 {
+    color: #111827 !important;
 }
 
 .dark .xm-panel,
 .dark .xm-run-status,
 .dark .xm-result {
-    background: #1b2028 !important;
-    border-color: rgba(255, 255, 255, 0.11) !important;
-}
-
-.dark .xm-panel--soft {
-    background: linear-gradient(155deg, #24201b, #2a2117) !important;
-}
-
-.dark .xm-panel h2,
-.dark .xm-panel h3 {
-    color: #f4f5f7;
-}
-
-.dark .xm-event {
-    background: #211f1c !important;
-}
-
-.dark .xm-account-card {
-    background: #16241e !important;
-}
-
-.dark .xm-warning {
-    background: #2b2115;
-    color: #ffd5a8;
+    background: #ffffff !important;
+    border-color: #e5e7eb !important;
 }
 
 @media (max-width: 760px) {
@@ -317,19 +498,19 @@ body > .gradio-container,
     }
 
     .xm-hero {
-        padding: 24px 22px 22px;
-        border-radius: 22px;
+        padding: 22px 20px 20px;
+        border-radius: 20px;
     }
 
     .xm-hero__logo {
-        width: 76px;
-        height: 76px;
+        width: 72px;
+        height: 72px;
         padding: 6px;
-        border-radius: 20px;
+        border-radius: 18px;
     }
 
     .xm-panel {
         padding: 16px !important;
-        border-radius: 16px !important;
+        border-radius: 14px !important;
     }
 }
