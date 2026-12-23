@@ -86,3 +86,83 @@ def test_export_config_callback_writes_json(tmp_path, monkeypatch):
     files = list((tmp_path / "exports").glob("cpp-config-7454-6525-*.json"))
     assert len(files) == 1
     assert update["value"] == str(files[0])
+
+
+def _fake_loaded_event(ticket_value="6525", quantity=1, purchasers=None):
+    import gradio as gr
+
+    return (
+        gr.update(value="<div>event</div>"),
+        gr.update(choices=[("DAY1 普通票", "6525")], value=ticket_value),
+        gr.update(value=quantity, maximum=4),
+        "2026-12-23 18:00:00",
+        gr.update(choices=[("张三", "11")], value=purchasers or []),
+        gr.update(value="<div>ticket note</div>"),
+        gr.update(value={"6525": {"id": 6525}}),
+        "已读取 1 位购票人",
+        "✅ 已加载",
+    )
+
+
+def test_import_config_fills_all_fields(tmp_path, monkeypatch):
+    from app_cmd import ticker
+    from cpp_ticket.portable import build_config, dump_config
+
+    payload = build_config(
+        event={"id": 7454, "name": "COMICUP 33"},
+        ticket={"id": 6525, "name": "DAY1 普通票", "price": 10800, "realname_auth": True},
+        quantity=1,
+        purchaser_ids=[11],
+        run={
+            "start_time": "2026-12-23 18:00:00",
+            "interval_ms": 900,
+            "duration_minutes": 30,
+            "payment_channel": "alipay",
+            "submit_at_start": False,
+        },
+    )
+    path = dump_config(tmp_path / "config.json", payload)
+    monkeypatch.setattr(ticker, "_load_event", lambda *args: _fake_loaded_event(purchasers=["11"]))
+    result = ticker._import_config(str(path))
+    assert len(result) == 16
+    assert result[0].endswith("event=7454")
+    assert result[4] == "2026-12-23 18:00:00"
+    assert result[10]["value"] == 900
+    assert result[11]["value"] == 30
+    assert result[12]["value"] == "alipay"
+    assert result[13]["value"] is False
+    assert "已导入" in result[14]
+    assert "导入不会自动开始" in result[15]
+
+
+def test_import_config_reports_missing_ticket_and_purchaser(tmp_path, monkeypatch):
+    from app_cmd import ticker
+    from cpp_ticket.portable import build_config, dump_config
+
+    payload = build_config(
+        event={"id": 7454, "name": "COMICUP 33"},
+        ticket={"id": 9999, "name": "不存在的票档", "price": 10800, "realname_auth": True},
+        quantity=4,
+        purchaser_ids=[11],
+        run={},
+    )
+    path = dump_config(tmp_path / "config.json", payload)
+    monkeypatch.setattr(
+        ticker,
+        "_load_event",
+        lambda *args: _fake_loaded_event(ticket_value="6525", quantity=2, purchasers=[]),
+    )
+    result = ticker._import_config(str(path))
+    assert "票档" in result[14]
+    assert "购票人" in result[14]
+    assert "数量" in result[14]
+
+
+def test_import_config_rejects_bad_json(tmp_path):
+    from app_cmd import ticker
+
+    path = tmp_path / "bad.json"
+    path.write_text("{not json", encoding="utf-8")
+    result = ticker._import_config(str(path))
+    assert len(result) == 16
+    assert result[14].startswith("❌ 导入失败")

@@ -42,7 +42,7 @@ from cpp_ticket.models import (
     mask_phone,
 )
 from cpp_ticket.parsing import parse_event_id
-from cpp_ticket.portable import build_config, dump_config
+from cpp_ticket.portable import build_config, dump_config, load_config
 from cpp_ticket.runner import RunManager, RunResult, parse_start_time
 from cpp_ticket.store import (
     CredentialStore,
@@ -583,6 +583,158 @@ def _export_config(
     )
 
 
+def _import_config(file_path: Any) -> tuple[Any, ...]:
+    """Load a JSON config and fill the event, ticket, purchaser and run fields.
+
+    Importing never starts a run.  The user must review the summary and click
+    「开始抢票」 explicitly.
+    """
+
+    unchanged = gr.update()
+    if not file_path:
+        return (
+            unchanged,
+            unchanged,
+            unchanged,
+            unchanged,
+            unchanged,
+            unchanged,
+            unchanged,
+            unchanged,
+            unchanged,
+            unchanged,
+            unchanged,
+            unchanged,
+            unchanged,
+            unchanged,
+            "请选择从「活动与票档」导出的 JSON 配置文件。",
+            "",
+        )
+
+    try:
+        config = load_config(str(file_path))
+    except ValueError as exc:
+        return (
+            unchanged,
+            unchanged,
+            unchanged,
+            unchanged,
+            unchanged,
+            unchanged,
+            unchanged,
+            unchanged,
+            unchanged,
+            unchanged,
+            unchanged,
+            unchanged,
+            unchanged,
+            unchanged,
+            f"❌ 导入失败：{_e(exc)}",
+            "",
+        )
+
+    event = config.get("event") or {}
+    selection = config.get("selection") or {}
+    run = config.get("run") or {}
+    event_id = int(event.get("id") or 0)
+    ticket_id = int(selection.get("ticket_type_id") or 0)
+    event_ref = str(event.get("url") or event_id)
+    quantity = int(selection.get("quantity") or 1)
+    purchaser_ids = [str(value) for value in (selection.get("purchaser_ids") or [])]
+
+    loaded = _load_event(event_ref, str(ticket_id), quantity, purchaser_ids)
+    (
+        event_info_update,
+        ticket_update,
+        quantity_update,
+        loaded_start_time,
+        purchaser_update,
+        ticket_note_update,
+        state_update,
+        purchaser_info_update,
+        event_feedback_update,
+    ) = loaded
+
+    if str(event_feedback_update or "").startswith("❌"):
+        return (
+            event_ref,
+            event_info_update,
+            ticket_update,
+            quantity_update,
+            loaded_start_time,
+            purchaser_update,
+            ticket_note_update,
+            state_update,
+            purchaser_info_update,
+            event_feedback_update,
+            unchanged,
+            unchanged,
+            unchanged,
+            unchanged,
+            f"❌ 导入失败：{_e(event_feedback_update)}",
+            "",
+        )
+
+    warnings: list[str] = []
+    if str(ticket_update.get("value")) != str(ticket_id):
+        warnings.append("配置中的票档在当前活动中不存在，已保留活动但未应用该票档")
+    if int(quantity_update.get("value") or 0) != quantity:
+        warnings.append(
+            f"配置数量 {quantity} 超过当前票档限购，已调整为 {quantity_update.get('value')}"
+        )
+    selected_purchasers = [str(value) for value in (purchaser_update.get("value") or [])]
+    missing_purchasers = [value for value in purchaser_ids if value not in selected_purchasers]
+    if missing_purchasers:
+        warnings.append(f"有 {len(missing_purchasers)} 位配置中的购票人不在当前账号中，已忽略")
+
+    start_time = str(run.get("start_time") or "").strip() or loaded_start_time
+    interval = int(run.get("interval_ms") or DEFAULT_INTERVAL_MS)
+    duration = int(run.get("duration_minutes") or DEFAULT_DURATION_MINUTES)
+    channel = str(run.get("payment_channel") or "wechat")
+    if channel not in PAY_CHANNELS:
+        channel = "wechat"
+    submit_at_start = bool(run.get("submit_at_start", True))
+
+    event_name = str(event.get("name") or event_id)
+    ticket_name = str(selection.get("ticket_name") or ticket_id)
+    summary = (
+        "### 已导入配置\n"
+        f"- 活动：**{_e(event_name)}**（ID {event_id}）\n"
+        f"- 票档：**{_e(ticket_name)}**（ID {ticket_id}）\n"
+        f"- 数量：{quantity}\n"
+        f"- 开售时间：{_e(start_time or '立即')}\n"
+        f"- 重试间隔：{interval}ms；最长运行：{duration} 分钟\n"
+        f"- 支付方式：{_e(PAY_CHANNELS.get(channel, channel))}\n"
+        f"- 开售瞬间直接下单：{'是' if submit_at_start else '否（先查余票）'}\n"
+        f"- 购票人：{len(selected_purchasers)} 位\n\n"
+        "请核对后点击「开始抢票」。**导入不会自动开始抢票。**"
+    )
+    if warnings:
+        summary += "\n\n⚠️ " + "；".join(warnings)
+    feedback = "✅ 配置已导入，请核对下方信息后再开始抢票。"
+    if warnings:
+        feedback += " 有警告：" + "；".join(warnings)
+
+    return (
+        event_ref,
+        event_info_update,
+        ticket_update,
+        quantity_update,
+        start_time,
+        purchaser_update,
+        ticket_note_update,
+        state_update,
+        purchaser_info_update,
+        event_feedback_update,
+        gr.update(value=interval),
+        gr.update(value=duration),
+        gr.update(value=channel),
+        gr.update(value=submit_at_start),
+        feedback,
+        summary,
+    )
+
+
 # ---------------------------------------------------------------------------
 # callbacks: run
 # ---------------------------------------------------------------------------
@@ -793,7 +945,8 @@ def _guide_markdown() -> str:
    勾选人数必须等于购票数量；开售后通常不能修改观演人。确认后可在本页底部点击
    「导出当前配置（JSON）」保存一份配置。
 4. **开始抢票**：确认开售时间（自动从票档信息填入，按北京时间 UTC+8 解释），
-   选择支付方式后点击「开始抢票」。
+   选择支付方式后点击「开始抢票」。也可以在「开始抢票」页顶部导入之前导出的 JSON 配置，
+   导入后先核对概要，再点击开始。
 5. **支付**：成功后界面会显示订单号与支付信息。微信支付会生成二维码；支付宝会生成
    本地付款页面，点击按钮打开。**本工具不会自动付款。**
 
@@ -1017,6 +1170,20 @@ def ui_cmd(
             # ------------------------------------------------------------------
             with gr.Tab("开始抢票", id="run"):
                 with gr.Column(elem_classes=["cpp-panel"]):
+                    gr.Markdown("### 导入抢票配置")
+                    with gr.Row():
+                        import_config_file = gr.File(
+                            label="导入抢票配置（JSON）",
+                            file_types=[".json"],
+                            type="filepath",
+                            scale=2,
+                        )
+                        import_config_summary = gr.Markdown(
+                            "选择从「活动与票档」导出的 JSON 配置文件。导入后会回填活动、票档、"
+                            "数量、购票人、开售时间与重试设置，**不会自动开始抢票**。",
+                            scale=3,
+                        )
+                    import_config_feedback = gr.Markdown("")
                     gr.Markdown("### 开售与重试设置")
                     with gr.Row():
                         start_time_input = gr.Textbox(
@@ -1226,6 +1393,28 @@ def ui_cmd(
                 tickets_state,
             ],
             outputs=[export_config_file, export_config_feedback],
+        )
+        import_config_file.change(
+            fn=_import_config,
+            inputs=[import_config_file],
+            outputs=[
+                event_input,
+                event_info,
+                ticket_dropdown,
+                quantity,
+                start_time_input,
+                purchaser_dropdown,
+                ticket_note,
+                tickets_state,
+                purchaser_info,
+                event_feedback,
+                interval_input,
+                duration_input,
+                payment_channel_input,
+                submit_at_start_input,
+                import_config_feedback,
+                import_config_summary,
+            ],
         )
 
         start_button.click(
