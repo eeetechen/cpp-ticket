@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cpp-ticket"
-version = "0.1.0"
+version = "0.1.1"
 description = "无差别同人站（AllCPP）抢票助手，支持 macOS 与 Windows"
 readme = "README.md"
 requires-python = ">=3.11"
