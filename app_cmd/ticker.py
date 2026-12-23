@@ -42,6 +42,7 @@ from cpp_ticket.models import (
     mask_phone,
 )
 from cpp_ticket.parsing import parse_event_id
+from cpp_ticket.portable import build_config, dump_config
 from cpp_ticket.runner import RunManager, RunResult, parse_start_time
 from cpp_ticket.store import (
     CredentialStore,
@@ -467,6 +468,12 @@ def _load_event(
         format_time_ms(selected_ticket.sell_start_ms) if selected_ticket.sell_start_ms else ""
     )
     state = {str(ticket.id): _ticket_state(ticket) for ticket in tickets}
+    state["__event__"] = {
+        "id": event.id,
+        "name": event.name,
+        "date": event.date_range,
+        "place": event.place,
+    }
 
     purchaser_update, purchaser_info = _refresh_purchasers(
         str(event_id), ticket_id, current_purchasers
@@ -509,6 +516,70 @@ def _on_ticket_change(
         _ticket_note(ticket),
         gr.update(value=quantity, maximum=limit),
         start_time,
+    )
+
+
+def _export_config(
+    event_input: str,
+    ticket_value: str | None,
+    quantity: float | int | None,
+    selected_purchasers: list[str] | None,
+    start_time: str,
+    interval_ms: float | int | None,
+    duration_minutes: float | int | None,
+    payment_channel: str,
+    submit_at_start: bool,
+    tickets_state: dict[str, Any] | None,
+) -> tuple[Any, str]:
+    try:
+        event_id = parse_event_id(event_input)
+    except ValueError as exc:
+        return gr.update(value=None, visible=False), f"❌ {_e(exc)}"
+
+    tickets_state = tickets_state or {}
+    ticket = tickets_state.get(str(ticket_value or ""))
+    if not ticket:
+        return (
+            gr.update(value=None, visible=False),
+            "❌ 请先加载活动并选择票档，再导出配置。",
+        )
+
+    event_meta = tickets_state.get("__event__")
+    if not isinstance(event_meta, dict):
+        event_meta = {}
+    event_meta = {**event_meta, "id": event_meta.get("id") or event_id}
+    try:
+        payload = build_config(
+            event=event_meta,
+            ticket=ticket,
+            quantity=int(quantity or 1),
+            purchaser_ids=list(selected_purchasers or []),
+            run={
+                "start_time": start_time,
+                "interval_ms": interval_ms,
+                "duration_minutes": duration_minutes,
+                "payment_channel": payment_channel,
+                "submit_at_start": submit_at_start,
+            },
+        )
+    except ValueError as exc:
+        return gr.update(value=None, visible=False), f"❌ {_e(exc)}"
+
+    export_dir = STORE.root / "exports"
+    export_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(CN_TZ).strftime("%Y%m%d-%H%M%S")
+    ticket_id = int(ticket.get("id") or 0)
+    path = dump_config(
+        export_dir / f"cpp-config-{event_id}-{ticket_id}-{stamp}.json",
+        payload,
+    )
+    name = str(event_meta.get("name") or event_id)
+    return (
+        gr.update(value=str(path), visible=True),
+        f"✅ 已导出 **{_e(name)}** 的抢票配置。\n\n"
+        "配置包含活动、票档、数量、购票人 ID 和开售/重试设置；"
+        "**不包含 Cookie/token**，但包含购票人 ID，请仅保存在自己的可信设备上。\n\n"
+        f"文件：`{path}`",
     )
 
 
@@ -719,7 +790,8 @@ def _guide_markdown() -> str:
    支持形如 `https://cp.allcpp.cn/#/ticket/detail?event=7454` 或
    `https://www.allcpp.cn/allcpp/event/eventMain.do?eventMainId=7454` 的链接。
 3. **选择票档与购票人**：选择票档和数量，刷新并勾选实名购票人。需要实名的票档，
-   勾选人数必须等于购票数量；开售后通常不能修改观演人。
+   勾选人数必须等于购票数量；开售后通常不能修改观演人。确认后可在本页底部点击
+   「导出当前配置（JSON）」保存一份配置。
 4. **开始抢票**：确认开售时间（自动从票档信息填入，按北京时间 UTC+8 解释），
    选择支付方式后点击「开始抢票」。
 5. **支付**：成功后界面会显示订单号与支付信息。微信支付会生成二维码；支付宝会生成
@@ -927,6 +999,20 @@ def ui_cmd(
                         "<div class='cpp-note'>加载活动后，请在票档下拉框中选择票档。"
                         "票档余票与开售信息来自 AllCPP；当需要实名时，勾选人数必须等于购买数量。</div>"
                     )
+                    gr.Markdown("### 导出配置")
+                    with gr.Row():
+                        export_config_button = gr.Button(
+                            "导出当前配置（JSON）",
+                            variant="secondary",
+                        )
+                        export_config_file = gr.File(
+                            label="导出的配置",
+                            visible=False,
+                        )
+                    export_config_feedback = gr.Markdown(
+                        "导出当前活动、票档、数量、购票人 ID 与开售/重试设置，"
+                        "方便备份或换机使用。配置不包含登录 Cookie/token。"
+                    )
 
             # ------------------------------------------------------------------
             with gr.Tab("开始抢票", id="run"):
@@ -1124,6 +1210,22 @@ def ui_cmd(
             fn=_refresh_purchasers,
             inputs=[event_input, ticket_dropdown, purchaser_dropdown],
             outputs=[purchaser_dropdown, purchaser_info],
+        )
+        export_config_button.click(
+            fn=_export_config,
+            inputs=[
+                event_input,
+                ticket_dropdown,
+                quantity,
+                purchaser_dropdown,
+                start_time_input,
+                interval_input,
+                duration_input,
+                payment_channel_input,
+                submit_at_start_input,
+                tickets_state,
+            ],
+            outputs=[export_config_file, export_config_feedback],
         )
 
         start_button.click(

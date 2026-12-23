@@ -47,3 +47,42 @@ def test_ticket_note_contains_realname_hint():
     assert "DAY1 普通票" in note
     assert "需要实名购票人" in note
     assert "18.00" in note or "108.00" in note
+
+
+def test_export_config_callback_writes_json(tmp_path, monkeypatch):
+    from app_cmd import ticker
+    from cpp_ticket.store import CredentialStore
+
+    monkeypatch.setattr(ticker, "STORE", CredentialStore(tmp_path))
+    state = {
+        "6525": {
+            "id": 6525,
+            "name": "DAY1 普通票",
+            "square": "DAY1",
+            "price": 10800,
+            "realname_auth": True,
+        },
+        "__event__": {
+            "id": 7454,
+            "name": "COMICUP 33",
+            "date": "2026-12-26 ~ 2026-12-27",
+            "place": "上海 · 青浦 · 国家会展中心",
+        },
+    }
+    update, feedback = ticker._export_config(
+        "7454",
+        "6525",
+        1,
+        ["11"],
+        "2026-12-23 18:00:00",
+        800,
+        20,
+        "wechat",
+        True,
+        state,
+    )
+    assert "已导出" in feedback
+    assert "不包含 Cookie/token" in feedback
+    files = list((tmp_path / "exports").glob("cpp-config-7454-6525-*.json"))
+    assert len(files) == 1
+    assert update["value"] == str(files[0])
