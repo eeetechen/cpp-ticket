@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import html
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -29,6 +30,12 @@ from xiaomang.constants import (
 from xiaomang.exceptions import XiaomangChallengeError, XiaomangError
 from xiaomang.models import Credentials, TicketProduct, TicketSku
 from xiaomang.parsing import parse_event_link
+from xiaomang.portable import (
+    CN_TZ,
+    build_config,
+    dump_config,
+    import_config,
+)
 from xiaomang.runner import (
     RunConfig,
     RunManager,
@@ -217,6 +224,7 @@ def _viewer_widgets(
     product: TicketProduct,
     sku: TicketSku,
     quantity: int,
+    current_values: list[str] | None = None,
 ) -> tuple[Any, str]:
     if not client.credentials.is_logged_in:
         return gr.update(choices=[], value=None), "登录后可读取常用观演人。"
@@ -242,7 +250,20 @@ def _viewer_widgets(
         need = max(1, int(quantity or 1)) * max(1, per_ticket)
 
     hidden = len(items) - len(choices)
-    value = choices[0][1] if len(choices) == 1 and need <= 1 else None
+    choice_values = [choice_value for _, choice_value in choices]
+    # Preserve an existing selection (e.g. after an import or a manual
+    # re-refresh) when those viewers are still available.
+    preserved = [
+        value
+        for value in (current_values or [])
+        if value and value in choice_values
+    ]
+    if preserved:
+        value: list[str] | None = preserved
+    elif len(choices) == 1 and need <= 1:
+        value = [choices[0][1]]
+    else:
+        value = None
     if not choices:
         message = (
             "没有可用观演人。请先到小芒 App/网页的「常用观演人」中添加实名信息，"
@@ -263,6 +284,7 @@ def _load_event_viewers(
     goods_input: str,
     sku_value: str,
     quantity: int,
+    current_values: list[str] | None = None,
 ) -> tuple[Any, str]:
     try:
         goods_id, _ = parse_event_link(goods_input)
@@ -277,7 +299,9 @@ def _load_event_viewers(
     sku = product.find_sku(sku_value)
     if sku is None:
         return gr.update(choices=[], value=None), "所选票档已不在当前商品中，请重新加载演出。"
-    return _viewer_widgets(client, product, sku, int(quantity or 1))
+    return _viewer_widgets(
+        client, product, sku, int(quantity or 1), current_values=current_values
+    )
 
 
 def _load_product(
@@ -366,14 +390,180 @@ def _load_product(
     )
 
 
+def _export_config(
+    goods_input: str,
+    sku_value: str,
+    quantity: int,
+    viewer_values: list[str] | None,
+    contact_phone: str,
+    start_time: str,
+    interval_ms: float | int,
+    duration_minutes: float | int,
+    order_mode: str,
+    submit_at_start: bool,
+    auto_payment: bool,
+    order_note: str,
+) -> tuple[Any, str]:
+    """Export event + tier snapshot and run settings as a JSON file."""
+
+    def _fail(message: str) -> tuple[Any, str]:
+        gr.Warning(message)
+        return gr.update(value=None, visible=False), f"❌ {message}"
+
+    try:
+        goods_id, _ = parse_event_link(goods_input)
+    except ValueError:
+        return _fail("请先加载演出并选择票档，再导出配置。")
+    if not sku_value:
+        return _fail("请先选择票档，再导出配置。")
+
+    client = XiaomangClient(STORE.load())
+    try:
+        product = client.get_product(goods_id)
+    except XiaomangError as exc:
+        return _fail(f"读取演出失败：{exc}")
+
+    try:
+        payload = build_config(
+            product,
+            sku_id=sku_value,
+            goods_num=int(quantity or 1),
+            viewer_ids=list(viewer_values or []),
+            run={
+                "start_time": str(start_time or "").strip(),
+                "interval_ms": int(interval_ms or DEFAULT_INTERVAL_MS),
+                "duration_minutes": int(
+                    duration_minutes or DEFAULT_DURATION_MINUTES
+                ),
+                "order_mode": order_mode or "auto",
+                "submit_at_start": bool(submit_at_start),
+                "auto_payment": bool(auto_payment),
+                "contact_phone": str(contact_phone or "").strip(),
+                "contact_iso_code": _current_contact_iso(),
+                "order_note": str(order_note or "").strip(),
+            },
+        )
+    except ValueError as exc:
+        return _fail(str(exc))
+
+    STORE.ensure_dir()
+    export_dir = STORE.root / "exports"
+    export_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(CN_TZ).strftime("%Y%m%d-%H%M%S")
+    path = dump_config(
+        export_dir / f"xmt-config-{goods_id}-{stamp}.json", payload
+    )
+    sku = product.find_sku(sku_value)
+    tier = sku.title if sku else str(sku_value)
+    feedback = (
+        f"✅ 已导出配置：**{product.goods_name}**｜票档 {tier}｜"
+        f"共 {len(product.skus)} 个票档｜观演人 {len(viewer_values or [])} 位。"
+        f"文件：`{path}`（含演出/票档快照与开售、重试等设置，"
+        "可在本页或另一台电脑用「导入配置」恢复）"
+    )
+    return gr.update(value=str(path), visible=True), feedback
+
+
+_IMPORT_OUTPUT_COUNT = 15
+
+
+def _import_config(file_path: Any) -> tuple[Any, ...]:
+    """Restore event, tier, viewers and run settings from an exported file."""
+
+    noop = gr.update()
+
+    def _fail(message: str) -> tuple[Any, ...]:
+        gr.Warning(message)
+        updates = [noop] * _IMPORT_OUTPUT_COUNT
+        updates[14] = f"❌ {message}"
+        return tuple(updates)
+
+    if not file_path:
+        return _fail("请先选择要导入的 JSON 配置文件。")
+    try:
+        cfg = import_config(str(file_path))
+    except ValueError as exc:
+        return _fail(str(exc))
+
+    goods_id = cfg.goods_id
+    client = XiaomangClient(STORE.load())
+    source = "实时"
+    try:
+        product = client.get_product(goods_id)
+    except XiaomangError:
+        product = cfg.product
+        source = "配置快照"
+
+    sku = product.find_sku(cfg.sku_id)
+    sku_note = ""
+    if sku is None:
+        fallback = product.available_skus() or product.skus
+        if not fallback:
+            return _fail("配置中的演出当前没有可用票档。")
+        sku = fallback[0]
+        sku_note = f"；原票档 {cfg.sku_id} 已失效，已改为「{sku.title}」"
+
+    event_md = (
+        product.describe()
+        + f"\n\n✅ 已导入配置：**{product.goods_name}**｜票档 {sku.title}｜"
+        f"数量 {cfg.goods_num}｜观演人 {len(cfg.viewer_ids)} 位"
+        f"（商品信息来源：{source}{sku_note}）。"
+    )
+
+    viewer_update, viewer_info = _viewer_widgets(
+        client,
+        product,
+        sku,
+        cfg.goods_num,
+        current_values=cfg.viewer_ids,
+    )
+    run = cfg.run
+    updates: list[Any] = [noop] * _IMPORT_OUTPUT_COUNT
+    updates[0] = gr.update(value=str(goods_id))
+    updates[1] = gr.update(value=cfg.goods_num)
+    updates[2] = gr.update(value=str(run.get("contact_phone") or ""))
+    updates[3] = gr.update(value=str(run.get("start_time") or ""))
+    updates[4] = gr.update(
+        value=int(run.get("interval_ms") or DEFAULT_INTERVAL_MS)
+    )
+    updates[5] = gr.update(
+        value=int(run.get("duration_minutes") or DEFAULT_DURATION_MINUTES)
+    )
+    updates[6] = gr.update(value=str(run.get("order_mode") or "auto"))
+    updates[7] = gr.update(value=bool(run.get("submit_at_start", True)))
+    updates[8] = gr.update(value=bool(run.get("auto_payment", True)))
+    updates[9] = gr.update(value=str(run.get("order_note") or ""))
+    updates[10] = event_md
+    updates[11] = gr.update(
+        choices=[(item.label, str(item.sku_id)) for item in product.skus],
+        value=str(sku.sku_id),
+    )
+    updates[12] = viewer_update
+    updates[13] = viewer_info
+    updates[14] = (
+        f"✅ 配置导入成功：{product.goods_name}｜{sku.title}｜×{cfg.goods_num}。"
+        "已回填演出、票档、数量、联系人、开售时间与抢票设置；"
+        "观演人已按当前账号可用列表勾选。"
+    )
+    gr.Info("配置导入成功")
+    return tuple(updates)
+
+
 def _refresh_viewers(
     goods_input: str,
     sku_value: str,
     quantity: int,
+    current_viewers: list[str] | None = None,
 ) -> tuple[Any, str]:
     credentials = STORE.load()
     client = XiaomangClient(credentials)
-    return _load_event_viewers(client, goods_input, sku_value, quantity)
+    return _load_event_viewers(
+        client,
+        goods_input,
+        sku_value,
+        quantity,
+        current_values=list(current_viewers or []),
+    )
 
 
 def _search_events(keyword: str) -> tuple[Any, str]:
@@ -927,6 +1117,26 @@ def ui_cmd(
                         "<div class='xm-warning'>抢票前请确认观演人已在「常用观演人」中完成实名；"
                         "开售后观演人信息可能无法修改。</div>"
                     )
+                    gr.Markdown("### 配置导入 / 导出")
+                    with gr.Row():
+                        export_button = gr.Button(
+                            "导出配置",
+                            variant="secondary",
+                            elem_classes="xm-stop-btn",
+                        )
+                        import_file = gr.File(
+                            label="导入配置（JSON）",
+                            file_types=[".json"],
+                            type="filepath",
+                            scale=2,
+                        )
+                    export_file = gr.File(label="导出的配置文件", visible=False)
+                    export_feedback = gr.Markdown("")
+                    import_feedback = gr.Markdown(
+                        "导出的 JSON 包含演出与全部票档的快照、所选票档/数量/观演人，"
+                        "以及开售时间、重试间隔等抢票设置；导入会回填本页与"
+                        "「开始抢票」页的全部字段（票档库存会重新实时读取）。"
+                    )
 
             with gr.Tab("开始抢票", id="run"):
                 with gr.Column(elem_classes=["xm-panel"]):
@@ -1108,13 +1318,52 @@ def ui_cmd(
         )
         refresh_viewers_button.click(
             fn=_refresh_viewers,
-            inputs=[goods_input, sku_dropdown, quantity],
+            inputs=[goods_input, sku_dropdown, quantity, viewers_dropdown],
             outputs=[viewers_dropdown, viewer_info],
         )
         sku_dropdown.change(
             fn=_refresh_viewers,
-            inputs=[goods_input, sku_dropdown, quantity],
+            inputs=[goods_input, sku_dropdown, quantity, viewers_dropdown],
             outputs=[viewers_dropdown, viewer_info],
+        )
+        export_button.click(
+            fn=_export_config,
+            inputs=[
+                goods_input,
+                sku_dropdown,
+                quantity,
+                viewers_dropdown,
+                contact_phone,
+                start_time_input,
+                interval_input,
+                duration_input,
+                order_mode_input,
+                submit_at_start_input,
+                auto_payment_input,
+                order_note_input,
+            ],
+            outputs=[export_file, export_feedback],
+        )
+        import_file.change(
+            fn=_import_config,
+            inputs=[import_file],
+            outputs=[
+                goods_input,
+                quantity,
+                contact_phone,
+                start_time_input,
+                interval_input,
+                duration_input,
+                order_mode_input,
+                submit_at_start_input,
+                auto_payment_input,
+                order_note_input,
+                event_info,
+                sku_dropdown,
+                viewers_dropdown,
+                viewer_info,
+                import_feedback,
+            ],
         )
 
         search_button.click(

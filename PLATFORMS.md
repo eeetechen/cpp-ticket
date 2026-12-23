@@ -66,7 +66,8 @@ py -3.12 -m venv .venv
 - `credentials.json`：登录 ticket/uuid、本机设备 ID 和页面 cookie（文件权限在 POSIX 上为 600）；
 - `settings.json`：上次使用商品 ID、开售时间、重试间隔等界面设置；
 - `logs/app.log`：本地运行日志；
-- `payment_qr/`：下单成功后的支付二维码图片。
+- `payment_qr/`：下单成功后的支付二维码图片；
+- `exports/`：导出的演出/票档抢票配置（JSON，可用「导入配置」恢复）。
 
 设置环境变量 `XMT_DATA_DIR` 可指定其他数据目录。若用户主目录不可写，程序会依次退回到
 项目/可执行文件旁的 `xmt_data` 或系统临时目录；当前实际路径显示在界面“使用说明”中。
