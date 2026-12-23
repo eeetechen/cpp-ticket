@@ -38,7 +38,7 @@ jobs:
           - os: windows-latest
             platform: windows-x64
             artifact: cpp-ticket-windows-x64.zip
-          - os: macos-14
+          - os: macos-15
             platform: macos-arm64
             artifact: cpp-ticket-macos-arm64.zip
           - os: macos-15-intel
