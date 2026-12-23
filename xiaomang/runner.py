@@ -19,6 +19,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from .client import XiaomangClient
+from .constants import DEFAULT_INTERVAL_MS
 from .exceptions import (
     XiaomangAuthError,
     XiaomangChallengeError,
@@ -86,7 +87,7 @@ class RunConfig:
     goods_num: int = 1
     viewer_ids: list[str] | None = None
     start_time: str = ""
-    interval_ms: int = 800
+    interval_ms: int = DEFAULT_INTERVAL_MS
     duration_minutes: int = 20
     order_mode: str = "auto"
     submit_at_start: bool = True
@@ -104,7 +105,7 @@ class RunConfig:
             goods_num=max(1, int(self.goods_num)),
             viewer_ids=viewer_ids,
             start_time=str(self.start_time or "").strip(),
-            interval_ms=max(200, min(5000, int(self.interval_ms or 800))),
+            interval_ms=max(200, min(5000, int(self.interval_ms or DEFAULT_INTERVAL_MS))),
             duration_minutes=max(1, min(120, int(self.duration_minutes or 20))),
             order_mode=(
                 self.order_mode
@@ -145,7 +146,7 @@ class RunConfig:
             goods_num=int(data.get("goods_num") or 1),
             viewer_ids=list(data.get("viewer_ids") or []),
             start_time=str(data.get("start_time") or ""),
-            interval_ms=int(data.get("interval_ms") or 800),
+            interval_ms=int(data.get("interval_ms") or DEFAULT_INTERVAL_MS),
             duration_minutes=int(data.get("duration_minutes") or 20),
             order_mode=str(data.get("order_mode") or "auto"),
             submit_at_start=bool(data.get("submit_at_start", True)),
