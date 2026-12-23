@@ -21,7 +21,7 @@ datas += collect_data_files("groovy")
 
 hiddenimports = []
 hiddenimports += collect_submodules("app_cmd")
-hiddenimports += collect_submodules("xiaomang")
+hiddenimports += collect_submodules("cpp_ticket")
 hiddenimports += collect_submodules("util")
 
 if sys.platform == "darwin":
@@ -57,7 +57,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name="XiaomangTicket",
+    name="CppTicket",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -76,12 +76,12 @@ exe = EXE(
 if sys.platform == "darwin":
     app = BUNDLE(
         exe,
-        name="XiaomangTicket.app",
+        name="CppTicket.app",
         icon=icon_file,
-        bundle_identifier="com.mengmengjiang.xiaomangticket",
+        bundle_identifier="com.mengmengjiang.cppticket",
         info_plist={
-            "CFBundleDisplayName": "小芒抢票助手",
-            "CFBundleName": "小芒抢票助手",
+            "CFBundleDisplayName": "CPP抢票助手",
+            "CFBundleName": "CPP抢票助手",
             "LSMinimumSystemVersion": "12.0",
             "NSHighResolutionCapable": True,
         },

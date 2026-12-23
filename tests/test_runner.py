@@ -1,223 +1,260 @@
 from __future__ import annotations
 
-import json
-from datetime import UTC, datetime
-from pathlib import Path
+import threading
+import time
 
-import pytest
-
-from xiaomang.exceptions import XiaomangError, XiaomangNetworkError
-from xiaomang.models import Credentials, TicketProduct, parse_order_details
-from xiaomang.runner import (
-    CN_TZ,
-    RunConfig,
-    TicketRunner,
-    parse_start_time,
+from cpp_ticket.exceptions import (
+    CppApiError,
+    CppChallengeError,
+    CppNetworkError,
+    CppSoldOutError,
 )
-from xiaomang.store import CredentialStore
+from cpp_ticket.models import (
+    Credentials,
+    EventInfo,
+    OrderReceipt,
+    RunConfig,
+    TicketData,
+    TicketType,
+)
+from cpp_ticket.runner import RunManager, TicketRunner, parse_start_time
+from cpp_ticket.store import CredentialStore
 
-FIXTURES = Path(__file__).parent / "fixtures"
 
-
-def _product() -> TicketProduct:
-    data = json.loads((FIXTURES / "product_onsale.json").read_text(encoding="utf-8"))
-    return TicketProduct.from_api(data)
+def make_ticket(**overrides) -> TicketType:
+    payload = {
+        "id": 6525,
+        "ticketName": "DAY1 普通票",
+        "ticketPrice": 10800,
+        "remainderNum": 4,
+        "purchaseNum": 4,
+        "lockNum": 0,
+        "realnameAuth": False,
+        "sellStartTime": None,
+        "square": "DAY1",
+    }
+    payload.update(overrides)
+    return TicketType.from_api(payload)
 
 
 class FakeClient:
-    def __init__(self, product: TicketProduct) -> None:
+    def __init__(
+        self,
+        tickets: list[TicketType] | None = None,
+        *,
+        ticket_responses: list[list[TicketType]] | None = None,
+        purchase_side_effects: list[object] | None = None,
+        receipt: OrderReceipt | None = None,
+    ) -> None:
         self.credentials = Credentials(
-            ticket="ticket",
-            uuid="user-uuid",
-            device_id="device-id",
-            phone="13800138000",
-            session_id="sid",
+            token="tok",
+            cookies={"token": "tok", "JSESSIONID": "sid"},
+            user_id=42,
+            account_status=1,
+            verified=True,
         )
-        self.product = product
-        self.queue_result = {
-            "order_status": 0,
-            "order_result": {
-                "code": 200,
-                "data": {
-                    "order_list": [{"order_id_str": "order-1"}],
-                    "forder_id_str": "forder-1",
-                    "pay_price": 48000,
-                },
-            },
-        }
-        self.direct_result = {
-            "order_list": [{"order_id_str": "order-direct"}],
-            "forder_id_str": "forder-direct",
-            "pay_price": 48000,
-        }
-        self.queue_errors: list[Exception] = []
-        self.direct_calls = 0
-        self.queue_calls = 0
-        self.check_calls = 0
-        self.payment_channels_result: list = []
-        self.queue_queries: list[dict] = []
+        self.tickets = tickets or [make_ticket()]
+        self.ticket_responses = list(ticket_responses or [])
+        self.purchase_side_effects = list(purchase_side_effects or [])
+        self.receipt = receipt or OrderReceipt(
+            channel="wechat", order_id=1001, order_code="weixin://pay/test"
+        )
+        self.attempts = 0
 
-    def sync_time(self) -> int:
-        return 1797924800000
-
-    def server_now_ms(self) -> float:
-        return 1797924800000.0
-
-    def refresh_user_config(self) -> dict:
-        return {}
-
-    def get_product(self, goods_id) -> TicketProduct:
-        return self.product
-
-    def check_order(self, goods_id, sku_id, goods_num=1, **kwargs) -> dict:
-        self.check_calls += 1
-        return {}
-
-    def create_queue_order(self, payload, client_order_type=0) -> dict:
-        self.queue_calls += 1
-        if self.queue_errors:
-            raise self.queue_errors.pop(0)
-        return dict(self.queue_result)
-
-    def create_direct_order(self, payload, client_order_type=0) -> dict:
-        self.direct_calls += 1
-        return dict(self.direct_result)
-
-    def query_order_task(self, task_id) -> dict:
-        self.queue_queries.append({"task_id": task_id})
-        return dict(self.queue_result)
-
-    def parse_order(self, data):
-        return parse_order_details(data)
-
-    def unwrap(self, payload, *, context=""):
-        if payload.get("code") != 200:
-            raise XiaomangError(
-                str(payload.get("msg") or "接口失败"), code=payload.get("code")
-            )
-        return payload.get("data")
-
-    def payment_channels(self, forder_id):
-        return list(self.payment_channels_result)
-
-    def capture_session(self) -> Credentials:
+    def sync_user(self):
         return self.credentials
 
+    def now(self) -> float:
+        return time.time()
 
-def _config(**overrides) -> RunConfig:
-    values = dict(
-        goods_id=279306,
-        sku_id=1782927,
-        goods_num=1,
-        viewer_ids=["viewer-1"],
-        start_time="",
-        interval_ms=100,
-        duration_minutes=1,
-        order_mode="auto",
-        submit_at_start=True,
-        auto_payment=False,
-        contact_phone="13800138000",
-    )
-    values.update(overrides)
-    return RunConfig(**values)
+    def get_ticket_data(self, event_id: int) -> TicketData:
+        if self.ticket_responses:
+            tickets = self.ticket_responses.pop(0)
+        else:
+            tickets = self.tickets
+        return TicketData(
+            event=EventInfo(id=event_id, name="COMICUP 33"),
+            tickets=tickets,
+            ticket_main={"eventName": "COMICUP 33"},
+        )
+
+    def purchase(self, ticket, **kwargs):
+        self.attempts += 1
+        if self.purchase_side_effects:
+            effect = self.purchase_side_effects.pop(0)
+            if isinstance(effect, BaseException):
+                raise effect
+            return effect
+        return self.receipt
+
+    def sync_order_presence(self, order_id: int):
+        return {"id": order_id}
 
 
-def _run(client: FakeClient, tmp_path, **overrides):
-    store = CredentialStore(tmp_path)
-    store.save(client.credentials)
+def run_config(**overrides) -> RunConfig:
+    payload = {
+        "event_id": 7454,
+        "ticket_type_id": 6525,
+        "count": 1,
+        "purchaser_ids": [],
+        "interval_ms": 250,
+        "duration_minutes": 1,
+        "payment_channel": "wechat",
+        "submit_at_start": True,
+    }
+    payload.update(overrides)
+    return RunConfig(**payload)
+
+
+def run_ticket(client: FakeClient, config: RunConfig, tmp_path, logs=None):
+    logs = logs if logs is not None else []
     runner = TicketRunner(
-        _config(**overrides),
+        config,
         client,
-        store,
-        log=lambda message: None,
-        stop_event=__import__("threading").Event(),
+        CredentialStore(tmp_path),
+        log=logs.append,
+        stop_event=threading.Event(),
     )
-    return runner.run()
+    return runner.run(), logs
 
 
-def test_runner_success_via_queue(tmp_path):
-    client = FakeClient(_product())
-    result = _run(client, tmp_path)
-    assert result.success
+def test_immediate_success_generates_qr(tmp_path):
+    client = FakeClient()
+    result, logs = run_ticket(client, run_config(), tmp_path)
+    assert result.success is True
     assert result.state == "success"
-    assert result.order is not None
-    assert result.order.order_id == "order-1"
-    assert result.order.forder_id == "forder-1"
-    assert client.queue_calls == 1
-    assert client.direct_calls == 0
-    assert client.check_calls == 1
+    assert result.attempts == 1
+    assert client.attempts == 1
+    assert result.order_id == 1001
+    assert result.qr_path
+    assert (tmp_path / "pay").is_dir()
+    assert any("下单成功" in line for line in logs)
 
 
-def test_runner_falls_back_to_direct_on_queue_10000(tmp_path):
-    client = FakeClient(_product())
-    client.queue_result = {"order_status": 10000}
-    result = _run(client, tmp_path)
-    assert result.success
-    assert result.order is not None
-    assert result.order.order_id == "order-direct"
-    assert client.queue_calls == 1
-    assert client.direct_calls == 1
+def test_alipay_success_writes_html(tmp_path):
+    receipt = OrderReceipt(
+        channel="alipay",
+        order_id=1002,
+        pay_html="<form action='https://alipay.example/pay'></form>",
+    )
+    client = FakeClient(receipt=receipt)
+    result, _ = run_ticket(client, run_config(payment_channel="alipay"), tmp_path)
+    assert result.success is True
+    assert result.pay_html_path
+    assert "<form" in (tmp_path / "pay" / "alipay_1002.html").read_text(encoding="utf-8")
 
 
-def test_runner_does_not_retry_an_ambiguous_network_failure(tmp_path):
-    client = FakeClient(_product())
-    client.queue_errors = [XiaomangNetworkError("网络中断")]
-    with pytest.raises(XiaomangNetworkError):
-        _run(client, tmp_path)
-    assert client.queue_calls == 1
-    assert client.direct_calls == 0
+def test_sold_out_then_success_retries(tmp_path):
+    client = FakeClient(
+        purchase_side_effects=[
+            CppSoldOutError("库存不足"),
+            OrderReceipt(channel="wechat", order_id=1003, order_code="weixin://pay"),
+        ]
+    )
+    result, _ = run_ticket(client, run_config(), tmp_path)
+    assert result.success is True
+    assert result.attempts == 2
+    assert client.attempts == 2
 
 
-def test_runner_requires_viewers(tmp_path):
-    client = FakeClient(_product())
-    with pytest.raises(XiaomangError):
-        _run(client, tmp_path, viewer_ids=[])
+def test_generic_api_error_retries(tmp_path):
+    client = FakeClient(
+        purchase_side_effects=[
+            CppApiError("系统繁忙，请稍后再试"),
+            OrderReceipt(channel="wechat", order_id=1004, order_code="weixin://pay"),
+        ]
+    )
+    result, _ = run_ticket(client, run_config(), tmp_path)
+    assert result.success is True
+    assert result.attempts == 2
 
 
-def test_parse_start_time_uses_beijing_time():
-    parsed = parse_start_time("2026-12-31 20:00:00")
-    assert parsed == datetime(2026, 12, 31, 12, 0, tzinfo=UTC).timestamp() * 1000
-    informed = datetime.fromtimestamp(parsed / 1000, CN_TZ)
-    assert informed.hour == 20
-    assert parse_start_time("") is None
-    with pytest.raises(ValueError):
-        parse_start_time("not-a-time")
+def test_challenge_stops(tmp_path):
+    client = FakeClient(purchase_side_effects=[CppChallengeError("请完成人机校验")])
+    result, _ = run_ticket(client, run_config(), tmp_path)
+    assert result.success is False
+    assert result.state == "blocked"
+    assert result.attempts == 1
+    assert client.attempts == 1
+    assert "不会绕过" in result.message
 
 
-def test_queue_poll_completion(tmp_path, monkeypatch):
-    client = FakeClient(_product())
-    client.queue_result = {
-        "order_status": 2,
-        "task_id": "task-1",
-        "poll_interval": 100,
-    }
-    # Replace the poll result sequence: first response is still queued, second
-    # returns the final order.
-    calls = {"count": 0}
-    final = {
-        "order_status": 0,
-        "order_result": {
-            "code": 200,
-            "data": {
-                "order_list": [{"order_id_str": "order-polled"}],
-                "forder_id_str": "forder-polled",
-                "pay_price": 48000,
-            },
-        },
-    }
+def test_account_that_needs_quiz_stops(tmp_path):
+    client = FakeClient()
+    client.credentials.account_status = 2
+    result, _ = run_ticket(client, run_config(), tmp_path)
+    assert result.success is False
+    assert result.state == "blocked"
+    assert result.attempts == 0
+    assert "答题" in result.message
 
-    def query(task_id):
-        calls["count"] += 1
-        if calls["count"] == 1:
-            return {"order_status": 2, "task_id": task_id, "poll_interval": 100}
-        return final
 
-    client.query_order_task = query  # type: ignore[method-assign]
-    import xiaomang.runner as runner_module
+def test_uncertain_network_error_stops_without_retry(tmp_path):
+    client = FakeClient(purchase_side_effects=[CppNetworkError("读取超时", uncertain=True)])
+    result, _ = run_ticket(client, run_config(), tmp_path)
+    assert result.success is False
+    assert result.state == "uncertain"
+    assert result.uncertain is True
+    assert result.attempts == 1
+    assert client.attempts == 1
+    assert "待付款" in result.message
 
-    monkeypatch.setattr(runner_module.time, "sleep", lambda _seconds: None)
-    result = _run(client, tmp_path)
-    assert result.success
-    assert result.order is not None
-    assert result.order.order_id == "order-polled"
-    assert calls["count"] == 2
+
+def test_connect_timeout_is_retried(tmp_path):
+    client = FakeClient(
+        purchase_side_effects=[
+            CppNetworkError("连接超时（请求未发出）", uncertain=False),
+            OrderReceipt(channel="wechat", order_id=1005, order_code="weixin://pay"),
+        ]
+    )
+    result, _ = run_ticket(client, run_config(), tmp_path)
+    assert result.success is True
+    assert result.attempts == 2
+
+
+def test_realname_ticket_requires_matching_purchasers(tmp_path):
+    client = FakeClient(tickets=[make_ticket(realnameAuth=True)])
+    result, _ = run_ticket(client, run_config(), tmp_path)
+    assert result.success is False
+    assert result.state == "failed"
+    assert result.attempts == 0
+    assert "购票人" in result.message
+
+
+def test_restock_mode_polls_until_ticket_available(tmp_path):
+    client = FakeClient(
+        ticket_responses=[
+            [make_ticket(remainderNum=0)],
+            [make_ticket(remainderNum=1)],
+        ]
+    )
+    result, _ = run_ticket(
+        client,
+        run_config(submit_at_start=False),
+        tmp_path,
+    )
+    assert result.success is True
+    assert result.attempts == 1
+    assert client.attempts == 1
+
+
+def test_parse_start_time_rejects_bad_format():
+    assert parse_start_time("2026-12-23 18:00:00") == 1798020000000
+    try:
+        parse_start_time("tomorrow")
+    except ValueError as exc:
+        assert "开售时间" in str(exc)
+    else:  # pragma: no cover
+        raise AssertionError("expected ValueError")
+
+
+def test_run_manager_reports_success(tmp_path):
+    manager = RunManager(CredentialStore(tmp_path))
+    manager.start(run_config(), FakeClient())
+    deadline = time.monotonic() + 3
+    while manager.is_running and time.monotonic() < deadline:
+        time.sleep(0.02)
+    snapshot = manager.snapshot()
+    assert snapshot.state == "success"
+    assert snapshot.result is not None and snapshot.result.success is True
+    assert "流程结束" in snapshot.logs

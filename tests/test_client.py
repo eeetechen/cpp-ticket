@@ -1,209 +1,317 @@
 from __future__ import annotations
 
-from urllib.parse import urlparse
+import struct
 
-from xiaomang import crypto
-from xiaomang.client import XiaomangClient
-from xiaomang.models import Credentials
+import pytest
 
+import cpp_ticket.client as client_module
+from cpp_ticket.client import CppClient
+from cpp_ticket.exceptions import (
+    CppApiError,
+    CppAuthError,
+    CppChallengeError,
+    CppNetworkError,
+    CppSoldOutError,
+)
+from cpp_ticket.models import Credentials, TicketType
+from cpp_ticket.signing import sign_ticket, sms_sign
 
-class DummyResponse:
-    def __init__(self, payload: dict, status_code: int = 200) -> None:
-        self._payload = payload
-        self.status_code = status_code
-        self.text = str(payload)
+from .conftest import FakeSession, make_response, ticket_payload
 
-    def json(self):
-        return self._payload
+EVENT_PAYLOAD = {
+    "id": 7454,
+    "name": "COMICUP 33",
+    "typeName": "综合同人展",
+    "cityName": "上海",
+    "areaName": "青浦",
+    "enterAddress": "国家会展中心（上海）",
+    "enterTime": 1798214400000,
+    "endTime": 1798300800000,
+    "description": "<p>展会的正常介绍内容，不是错误。</p>",
+    "logoPic": {"picUrl": "/2026/12/test.jpg"},
+}
 
+PURCHASE_OK = {
+    "isSuccess": True,
+    "result": {"orderid": 123456, "code": "weixin://wxpay/bizpayurl?pr=test"},
+}
 
-class FakeSession:
-    def __init__(self) -> None:
-        self.calls: list[dict] = []
-        self.handlers = {}
-
-    def request(self, method, url, **kwargs):
-        path = urlparse(url).path
-        self.calls.append({"method": method, "path": path, **kwargs})
-        handler = self.handlers.get(path)
-        if callable(handler):
-            return handler(method, url, kwargs)
-        if isinstance(handler, dict):
-            return DummyResponse(handler)
-        return DummyResponse({"code": 200, "msg": "操作成功", "data": {}})
-
-
-def _loaded_client() -> tuple[XiaomangClient, FakeSession]:
-    client = XiaomangClient(
-        Credentials(
-            device_id="device-id",
-            ticket="ticket-value",
-            uuid="user-uuid",
-            version="",
-        )
-    )
-    fake = FakeSession()
-    client.session.request = fake.request  # type: ignore[method-assign]
-    return client, fake
+USER_PAYLOAD = {
+    "id": 42,
+    "nickname": "测试用户",
+    "account": "13800000000",
+    "accountStatus": 1,
+}
 
 
-def test_login_flow_and_signed_request():
-    client = XiaomangClient(Credentials(device_id="device-id"))
-    fake = FakeSession()
-    client.session.request = fake.request  # type: ignore[method-assign]
-    fake.handlers.update(
-        {
-            "/MobileCodeLogin": {
-                "code": 200,
-                "msg": "操作成功",
-                "data": {
-                    "ticket": "new-ticket",
-                    "uuid": "new-uuid",
-                    "relate_mobile": True,
-                },
-            },
-            "/GetUserInfo": {
-                "code": 200,
-                "msg": "操作成功",
-                "data": {"nickname": "测试用户", "uuid": "new-uuid"},
-            },
-            "/user/home/info": {
-                "code": 200,
-                "msg": "操作成功",
-                "data": {
-                    "unixtime": 1797924800,
-                    "version": "",
-                    "version_ma_big": "2xiaomang",
-                    "version_ma_si": "xm",
-                },
-            },
-        }
+def logged_in_credentials() -> Credentials:
+    return Credentials(
+        token="tok",
+        account="13800000000",
+        cookies={"token": "tok", "JSESSIONID": "sid"},
+        user_id=42,
+        account_status=1,
+        verified=True,
     )
 
-    credentials = client.login_with_code("13800138000", "123456", "86")
-    assert credentials.is_logged_in
-    assert credentials.ticket == "new-ticket"
-    assert credentials.uuid == "new-uuid"
-    assert credentials.nickname == "测试用户"
-    assert credentials.phone == "13800138000"
 
-    login_call = next(c for c in fake.calls if c["path"] == "/MobileCodeLogin")
-    assert login_call["method"] == "POST"
-    assert login_call["json"] is None
-    assert login_call["data"] is None
-    params = login_call["params"]
-    assert params["mobile"] == crypto.aes_ecb_encrypt_base64("13800138000")
-    assert params["mobilecode"] == crypto.aes_ecb_encrypt_base64("123456")
-    assert params["smscode"] == "86"
-    assert params["invoker"] == "mecom"
-    assert params["app_key"] == "xmweb"
-    # The signature is computed over all parameters except itself.
-    signed = {k: v for k, v in params.items() if k != "xm_dig_v1"}
-    assert params["xm_dig_v1"] == crypto.xm_dig_v1(signed)
+def test_password_login_captures_cookies_and_user(monkeypatch):
+    login = make_response(
+        {"token": "tok", "account": "13800000000", "nickname": "测试用户"},
+        cookies={"token": "tok", "JSESSIONID": "sid"},
+    )
+    me = make_response(USER_PAYLOAD)
+    fake = FakeSession([login, me])
+    monkeypatch.setattr(client_module, "Session", lambda *_args, **_kwargs: fake)
 
+    client = CppClient()
+    credentials = client.login("13800000000", "secret")
 
-def test_sms_code_request():
-    client = XiaomangClient(Credentials(device_id="device-id"))
-    fake = FakeSession()
-    client.session.request = fake.request  # type: ignore[method-assign]
-    fake.handlers["/v3/GetMobileCode"] = {"code": 200, "data": {}}
-    client.send_sms_code("13800138000", "86")
+    assert credentials.token == "tok"
+    assert credentials.cookies["JSESSIONID"] == "sid"
+    assert credentials.cookies["token"] == "tok"
+    assert credentials.user_id == 42
+    assert credentials.account_status == 1
+    assert credentials.verified is True
     call = fake.calls[0]
-    assert call["method"] == "GET"
-    assert call["path"] == "/v3/GetMobileCode"
-    params = call["params"]
-    assert params["invoker"] == "mecom"
-    assert params["mobile"] == crypto.aes_ecb_encrypt_base64("13800138000")
-    assert params["operation"] == "mobilecodelogin"
-    assert params["smscode"] == "86"
-    assert params["sign"] == crypto.sms_sign("13800138000")
-    assert params["xmencrypt"] == "1"
+    assert call["url"].endswith("/api/login/normal")
+    assert call["data"]["account"] == "13800000000"
+    assert call["data"]["phoneAccountBindToken"] == ""
+    assert fake.calls[1]["url"].endswith("/rest/my")
 
 
-def test_queue_order_is_sent_once_with_signed_json_body():
-    client, fake = _loaded_client()
-    fake.handlers["/order/create"] = {
-        "code": 200,
-        "msg": "操作成功",
-        "data": {"order_status": 0, "order_result": {"code": 200, "data": {}}},
-    }
-    payload = {
-        "goods_id": 279306,
-        "sku_id": 1782927,
-        "goods_num": 1,
-        "contact_no": "13800138000",
-    }
-    result = client.create_queue_order(payload, "0")
-    assert result["order_status"] == 0
-    calls = [c for c in fake.calls if c["path"] == "/order/create"]
-    assert len(calls) == 1
-    call = calls[0]
-    assert call["method"] == "POST"
-    assert call["params"]["client_order_type"] == "0"
-    assert call["params"]["app_key"] == "xmweb"
-    assert call["json"]["goods_id"] == 279306
-    # The H5 client spreads its common/device params into the JSON body.
-    assert call["json"]["uuid"] == "user-uuid"
-    assert call["json"]["ticket"] == "ticket-value"
-    assert call["json"]["device"] == "device-id"
-    assert "xm_dig_v1" in call["params"]
-    signed_query = {k: v for k, v in call["params"].items() if k != "xm_dig_v1"}
-    assert call["params"]["xm_dig_v1"] == crypto.xm_dig_v1(
-        signed_query, call["json"]
-    )
-
-
-def test_direct_order_includes_dysign_and_masign():
-    client, fake = _loaded_client()
-    fake.handlers["/order/goods/order"] = {
-        "code": 200,
-        "msg": "操作成功",
-        "data": {
-            "order_list": [{"order_id_str": "O-1"}],
-            "forder_id_str": "F-1",
-            "pay_price": 48000,
+def test_password_login_error(monkeypatch):
+    failure = make_response(
+        {
+            "code": -998,
+            "description": "账号不存在,或者密码错误",
+            "message": "账号不存在,或者密码错误",
+            "success": False,
         },
-    }
-    data = client.create_direct_order({"goods_id": 279306}, "0")
-    assert data["order_list"][0]["order_id_str"] == "O-1"
-    call = fake.calls[-1]
-    assert call["path"] == "/order/goods/order"
-    assert call["params"]["dysign"]
-    assert call["params"]["masign"]
-    assert call["params"]["client_order_type"] == "0"
-    query = {k: v for k, v in call["params"].items() if k != "xm_dig_v1"}
-    assert call["params"]["xm_dig_v1"] == crypto.xm_dig_v1(query, call["json"])
-
-
-def test_import_login_state_verifies_with_get_user_info():
-    client = XiaomangClient(Credentials(device_id="device-id"))
-    fake = FakeSession()
-    client.session.request = fake.request  # type: ignore[method-assign]
-    fake.handlers["/GetUserInfo"] = {
-        "code": 200,
-        "msg": "操作成功",
-        "data": {"nickname": "导入用户", "uuid": "imported-uuid"},
-    }
-    credentials = client.import_login_state(
-        "imported-ticket",
-        "imported-uuid",
-        area_code="86",
-        extra_cookies={"SESSIONID_KEY": "sid"},
+        status=500,
     )
-    assert credentials.nickname == "导入用户"
-    call = next(c for c in fake.calls if c["path"] == "/GetUserInfo")
-    assert call["params"]["ticket"] == "imported-ticket"
-    assert call["params"]["uuid"] == "imported-uuid"
+    fake = FakeSession([failure])
+    monkeypatch.setattr(client_module, "Session", lambda *_args, **_kwargs: fake)
+    client = CppClient()
+    with pytest.raises(CppApiError, match="账号不存在"):
+        client.login("bad", "bad")
 
 
-def test_server_time_calibration_does_not_require_login():
-    client = XiaomangClient(Credentials(device_id="device-id"))
-    fake = FakeSession()
-    client.session.request = fake.request  # type: ignore[method-assign]
-    fake.handlers["/server/time"] = {
-        "code": 200,
-        "data": {"server_time_int": 1797924800123},
-    }
-    server_ms = client.sync_time()
-    assert server_ms == 1797924800123
-    assert abs(client.server_now_ms() - 1797924800123) < 5000
+def test_send_sms_uses_signed_web_endpoint():
+    fake = FakeSession(
+        [make_response(text="SUCCESS:提交成功！", content_type="text/plain;charset=UTF-8")]
+    )
+    client = CppClient(session=fake)
+    message = client.send_sms_code("13800000000")
+    assert "SUCCESS" in message
+    call = fake.calls[0]
+    assert call["url"].endswith("/api/code/phone/web")
+    assert call["params"]["phone"] == "13800000000"
+    assert call["params"]["sign"] == sms_sign("13800000000")
+
+
+def test_send_sms_rejects_obviously_invalid_mainland_phone():
+    fake = FakeSession([])
+    client = CppClient(session=fake)
+    with pytest.raises(CppAuthError, match="11 位"):
+        client.send_sms_code("1")
+    assert fake.calls == []
+
+
+def test_get_event_does_not_treat_description_as_error():
+    fake = FakeSession([make_response(EVENT_PAYLOAD)])
+    client = CppClient(session=fake)
+    event = client.get_event(7454)
+    assert event.id == 7454
+    assert event.name == "COMICUP 33"
+    assert event.place == "上海 · 青浦 · 国家会展中心（上海）"
+
+
+def test_get_ticket_data_parses_ticket_types():
+    fake = FakeSession([make_response(ticket_payload())])
+    client = CppClient(logged_in_credentials(), session=fake)
+    data = client.get_ticket_data(7454)
+    assert data.event.id == 7454
+    assert len(data.tickets) == 2
+    first = data.find(6525)
+    assert first is not None
+    assert first.name == "DAY1 普通票"
+    assert first.sale_start_text == "2026-12-23 18:00:00"
+    assert first.realname_auth is True
+
+
+def test_get_purchasers_returns_masked_models():
+    payload = [
+        {"id": 1, "realname": "张三", "idcard": "310101199001011234", "mobile": "13800000000"},
+        {"id": 2, "realname": "李四", "idcard": "310101199202021234", "mobile": "13900000000"},
+    ]
+    fake = FakeSession([make_response(payload)])
+    client = CppClient(logged_in_credentials(), session=fake)
+    purchasers = client.get_purchasers()
+    assert [item.id for item in purchasers] == [1, 2]
+    assert "138****0000" in purchasers[0].label
+
+
+def test_wechat_purchase_signs_request():
+    fake = FakeSession([make_response(PURCHASE_OK)])
+    client = CppClient(logged_in_credentials(), session=fake)
+    ticket = TicketType.from_api(ticket_payload()["ticketTypeList"][0])
+    receipt = client.purchase(
+        ticket,
+        event_id=7454,
+        count=2,
+        purchaser_ids=[11, 12],
+        channel="wechat",
+    )
+    assert receipt.order_id == 123456
+    assert receipt.order_code.startswith("weixin://")
+    call = fake.calls[0]
+    assert call["method"] == "POST"
+    assert call["url"].endswith("/allcpp/ticket/buyTicketWeixin.do")
+    params = call["params"]
+    assert params["ticketTypeId"] == 6525
+    assert params["count"] == 2
+    assert params["payType"] == 0
+    assert params["purchaserIds"] == "11,12"
+    assert "ticketInfo" not in params
+    assert params["sign"] == sign_ticket(6525, params["timeStamp"], params["nonce"])
+    assert call["cookies"]["JSESSIONID"] == "sid"
+    assert call["cookies"]["token"] == "tok"
+
+
+def test_alipay_purchase_includes_ticket_info():
+    fake = FakeSession(
+        [
+            make_response(
+                {
+                    "isSuccess": True,
+                    "result": {
+                        "orderid": 99,
+                        "body": "<form action='https://alipay.example/pay'></form>",
+                    },
+                }
+            )
+        ]
+    )
+    client = CppClient(logged_in_credentials(), session=fake)
+    ticket = TicketType.from_api(ticket_payload()["ticketTypeList"][0])
+    receipt = client.purchase(
+        ticket,
+        event_id=7454,
+        count=2,
+        purchaser_ids=[],
+        channel="alipay",
+    )
+    assert receipt.order_id == 99
+    assert receipt.pay_html.startswith("<form")
+    call = fake.calls[0]
+    assert call["url"].endswith("/allcpp/ticket/buyTicketAlipay.do")
+    assert call["params"]["ticketInfo"] == "7454,2,21600"
+    assert "payType" not in call["params"]
+
+
+def test_purchase_sold_out_is_explicit_and_safe():
+    fake = FakeSession([make_response({"isSuccess": False, "message": "库存不足，请选择其他票档"})])
+    client = CppClient(logged_in_credentials(), session=fake)
+    ticket = TicketType.from_api(ticket_payload()["ticketTypeList"][0])
+    with pytest.raises(CppSoldOutError):
+        client.purchase(ticket, event_id=7454, count=1, channel="wechat")
+
+
+def test_purchase_challenge_is_not_retried_by_client():
+    fake = FakeSession([make_response({"isSuccess": False, "message": "请完成人机校验"})])
+    client = CppClient(logged_in_credentials(), session=fake)
+    ticket = TicketType.from_api(ticket_payload()["ticketTypeList"][0])
+    with pytest.raises(CppChallengeError):
+        client.purchase(ticket, event_id=7454, count=1, channel="wechat")
+
+
+def test_purchase_redirect_to_login_raises_auth_error():
+    html = "<!DOCTYPE html><html><title>无差别同人站</title></html>"
+    response = make_response(
+        text=html,
+        content_type="text/html;charset=utf-8",
+        url="https://cp.allcpp.cn/#/login/main?return_url=abc",
+    )
+    fake = FakeSession([response])
+    client = CppClient(logged_in_credentials(), session=fake)
+    ticket = TicketType.from_api(ticket_payload()["ticketTypeList"][0])
+    with pytest.raises(CppAuthError):
+        client.purchase(ticket, event_id=7454, count=1, channel="wechat")
+
+
+def test_purchase_http_500_is_uncertain():
+    response = make_response(
+        {"isSuccess": False, "message": "系统繁忙"},
+        status=500,
+    )
+    fake = FakeSession([response])
+    client = CppClient(logged_in_credentials(), session=fake)
+    ticket = TicketType.from_api(ticket_payload()["ticketTypeList"][0])
+    with pytest.raises(CppNetworkError) as exc_info:
+        client.purchase(ticket, event_id=7454, count=1, channel="wechat")
+    assert exc_info.value.uncertain is True
+
+
+def test_verify_cookies_checks_rest_my():
+    me = make_response(USER_PAYLOAD)
+    fake = FakeSession([me])
+    client = CppClient(session=fake)
+    credentials = client.verify_cookies({"token": "tok", "JSESSIONID": "sid"})
+    assert credentials.user_id == 42
+    assert credentials.token == "tok"
+
+    call = fake.calls[0]
+    assert call["url"].endswith("/rest/my")
+    assert call["cookies"]["token"] == "tok"
+
+
+def test_get_event_bad_payload_raises():
+    fake = FakeSession([make_response({})])
+    client = CppClient(session=fake)
+    with pytest.raises(CppApiError, match="未找到"):
+        client.get_event(1)
+
+
+def test_ntp_offset_parses_transmit_timestamp():
+    seconds = 1700000000
+    fraction = int(0.5 * 2**32)
+    packet = struct.pack(
+        "!12I",
+        (4 << 24) | (1 << 16),
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        seconds + 2208988800,
+        fraction,
+    )
+    offset = CppClient._ntp_offset(packet, 1700000000.0, 1700000001.0)
+    assert offset == pytest.approx(0.0, abs=1e-6)
+
+
+def test_ntp_offset_rejects_invalid_server_response():
+    packet = struct.pack("!12I", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    with pytest.raises(client_module.CppProtocolError):
+        CppClient._ntp_offset(packet, 0.0, 1.0)
+
+
+def test_sync_time_falls_back_when_ntp_unavailable(monkeypatch):
+    class BrokenSocket:
+        def settimeout(self, _timeout):
+            return None
+
+        def sendto(self, _data, _address):
+            raise OSError("udp blocked")
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr(client_module.socket, "socket", lambda *_args, **_kwargs: BrokenSocket())
+    client = CppClient()
+    assert client.sync_time(timeout=0.01) in {"local", "http"}

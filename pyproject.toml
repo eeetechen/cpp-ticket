@@ -3,14 +3,14 @@ requires = ["setuptools>=65", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "xiaomang-ticket"
+name = "cpp-ticket"
 version = "0.1.0"
-description = "开源的小芒演出抢票助手，支持 macOS 与 Windows"
+description = "无差别同人站（AllCPP）抢票助手，支持 macOS 与 Windows"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { file = "LICENSE" }
-authors = [{ name = "xiaomang-ticket contributors" }]
-keywords = ["xiaomang", "tickets", "xiaomang-ticket", "gradio", "automation"]
+authors = [{ name = "cpp-ticket contributors" }]
+keywords = ["allcpp", "comicup", "tickets", "cpp-ticket", "gradio", "automation"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: End Users/Desktop",
@@ -24,7 +24,6 @@ classifiers = [
     "Operating System :: Microsoft :: Windows",
 ]
 dependencies = [
-    "cryptography>=42.0.0",
     "gradio>=6.34.0,<7",
     "loguru>=0.7.2",
     "pillow>=10.3.0",
@@ -33,11 +32,11 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/mengmengjiang1999/xiaomang-ticket"
-Source = "https://github.com/mengmengjiang1999/xiaomang-ticket"
+Homepage = "https://github.com/mengmengjiang1999/cpp-ticket"
+Source = "https://github.com/mengmengjiang1999/cpp-ticket"
 
 [project.scripts]
-xmt = "main:main"
+cppt = "main:main"
 
 [tool.setuptools]
 py-modules = ["main", "app_version"]
@@ -52,7 +51,7 @@ assets = [
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["xiaomang*", "app_cmd*", "util*"]
+include = ["cpp_ticket*", "app_cmd*", "util*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -37,13 +37,13 @@ jobs:
         include:
           - os: windows-latest
             platform: windows-x64
-            artifact: xiaomang-ticket-windows-x64.zip
+            artifact: cpp-ticket-windows-x64.zip
           - os: macos-14
             platform: macos-arm64
-            artifact: xiaomang-ticket-macos-arm64.zip
+            artifact: cpp-ticket-macos-arm64.zip
           - os: macos-15-intel
             platform: macos-x64
-            artifact: xiaomang-ticket-macos-x64.zip
+            artifact: cpp-ticket-macos-x64.zip
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -64,19 +64,19 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path release/XiaomangTicket | Out-Null
-          Copy-Item dist/XiaomangTicket.exe release/XiaomangTicket/
-          Copy-Item README.md, LICENSE, PLATFORMS.md release/XiaomangTicket/
-          Compress-Archive -Path release/XiaomangTicket/* -DestinationPath "${{ matrix.artifact }}" -Force
+          New-Item -ItemType Directory -Force -Path release/CppTicket | Out-Null
+          Copy-Item dist/CppTicket.exe release/CppTicket/
+          Copy-Item README.md, LICENSE, PLATFORMS.md release/CppTicket/
+          Compress-Archive -Path release/CppTicket/* -DestinationPath "${{ matrix.artifact }}" -Force
 
       - name: Package macOS build
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          mkdir -p release/XiaomangTicket
-          cp -R dist/XiaomangTicket.app release/XiaomangTicket/
-          cp README.md LICENSE PLATFORMS.md release/XiaomangTicket/
-          ditto -c -k --sequesterRsrc --keepParent release/XiaomangTicket "${{ matrix.artifact }}"
+          mkdir -p release/CppTicket
+          cp -R dist/CppTicket.app release/CppTicket/
+          cp README.md LICENSE PLATFORMS.md release/CppTicket/
+          ditto -c -k --sequesterRsrc --keepParent release/CppTicket "${{ matrix.artifact }}"
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4

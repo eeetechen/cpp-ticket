@@ -1,4 +1,4 @@
-"""CLI entrypoint: ``xmt`` launches the desktop UI by default."""
+"""CLI entrypoint: ``cppt`` launches the desktop UI by default."""
 
 from __future__ import annotations
 
@@ -8,8 +8,6 @@ import sys
 
 
 def _configure_console_encoding() -> None:
-    """Make Unicode output safe on legacy Windows consoles."""
-
     for stream in (sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
         if not callable(reconfigure):
@@ -29,7 +27,7 @@ def _sanitize_environment() -> None:
 def _configure_logging() -> None:
     from loguru import logger
 
-    from xiaomang.store import CredentialStore
+    from cpp_ticket.store import CredentialStore
 
     store = CredentialStore()
     store.ensure_dir()
@@ -55,8 +53,8 @@ def _configure_logging() -> None:
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="xmt",
-        description="小芒抢票助手：本地 Web 界面 + 抢票执行器",
+        prog="cppt",
+        description="CPP抢票助手：无差别同人站本地 Web 界面 + 抢票执行器",
     )
     sub = parser.add_subparsers(dest="command")
     ui = sub.add_parser("ui", help="启动本地浏览器界面（默认）")
@@ -70,8 +68,8 @@ def _build_parser() -> argparse.ArgumentParser:
     ui.add_argument(
         "--port",
         type=int,
-        default=17870,
-        help="监听端口（默认 17870）",
+        default=17880,
+        help="监听端口（默认 17880）",
     )
     ui.add_argument(
         "--no-browser",
@@ -82,9 +80,6 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> None:
-    # Required for PyInstaller on Windows and macOS.  Loguru/Gradio may start
-    # helper processes; without this, the frozen executable treats the helper
-    # arguments as our CLI arguments and exits with an argparse error.
     multiprocessing.freeze_support()
     _configure_console_encoding()
     _sanitize_environment()

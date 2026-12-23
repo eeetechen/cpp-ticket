@@ -1,111 +1,65 @@
-# 平台运行与打包说明
+# 平台与本地数据说明
 
-## macOS
+## 支持的平台
 
-### 下载版
+- macOS 12+（Apple Silicon / Intel）
+- Windows 10/11 x64
 
-1. 下载 `xiaomang-ticket-macos-arm64.zip`（Apple Silicon）或 `xiaomang-ticket-macos-x64.zip`（Intel）。
-2. 解压得到 `XiaomangTicket.app` 和说明文件，把应用拖到“应用程序”目录。
-3. 首次打开如果提示“无法验证开发者”，请在 Finder 中右键应用 → “打开”，或到
-   “系统设置 → 隐私与安全性”中点击“仍要打开”。
-4. 如果仍被隔离，可在终端执行：
+界面会启动一个仅监听本机的 HTTP 服务，默认地址为 `http://127.0.0.1:17880`。
+从桌面版或源码启动后，浏览器会自动打开该地址；也可以手动在浏览器中打开。
 
-   ```bash
-   xattr -dr com.apple.quarantine /Applications/XiaomangTicket.app
-   ```
+## 数据目录
 
-应用会启动本地 Gradio 服务并打开默认浏览器。默认地址为 `http://127.0.0.1:17870`。
-
-指定端口或禁用自动打开浏览器时，可从终端启动：
+默认优先使用 `~/.cpp-ticket`。可通过环境变量 `CPP_TICKET_DATA_DIR` 覆盖：
 
 ```bash
-/Applications/XiaomangTicket.app/Contents/MacOS/XiaomangTicket ui --port 17871 --no-browser
+CPP_TICKET_DATA_DIR=/path/to/data cppt ui
 ```
 
-### 源码运行
+目录内的主要文件：
+
+| 文件/目录 | 内容 |
+| --- | --- |
+| `credentials.json` | 登录态（Cookie/token、账号昵称、账号状态），POSIX 下权限为 `600` |
+| `settings.json` | 上次使用的活动、票档、数量、重试参数 |
+| `exports/` | 用户主动导出的登录态 JSON |
+| `pay/` | 下单成功后的微信支付二维码图片、支付宝付款 HTML |
+| `logs/app.log` | 本地运行日志 |
+
+> **隐私提醒**：`credentials.json`、`exports/*.json` 和 `pay/*` 可能包含可登录账号的信息或
+> 订单信息。请勿上传、分享或提交到代码仓库；在公共电脑上使用后请退出登录并删除数据目录。
+
+## 源码运行
 
 ```bash
 python3.12 -m venv .venv
 .venv/bin/python -m pip install -e .
-.venv/bin/python main.py ui
+.venv/bin/python main.py ui --no-browser --port 17880
 ```
 
-## Windows
-
-### 下载版
-
-1. 下载并解压 `xiaomang-ticket-windows-x64.zip`。
-2. 双击 `XiaomangTicket.exe`。首次启动可能会弹出 SmartScreen 提示，选择“更多信息 → 仍要运行”。
-3. 程序会启动本地服务并打开默认浏览器（`http://127.0.0.1:17870`）。
-
-当前打包保留控制台窗口，便于看到启动错误和日志；关闭控制台窗口会退出程序。
-
-要指定端口，可在 PowerShell 中运行：
-
-```powershell
-.\XiaomangTicket.exe ui --port 17871 --no-browser
-```
-
-### 源码运行
+Windows：
 
 ```powershell
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e .
-.\.venv\Scripts\python.exe main.py ui
+.\.venv\Scripts\python.exe main.py ui --no-browser --port 17880
 ```
 
-## 数据目录与隐私
-
-默认数据目录：
-
-- macOS / Linux：`~/.xiaomang-ticket`
-- Windows：`C:\Users\<用户名>\.xiaomang-ticket`
-
-其中保存：
-
-- `credentials.json`：登录 ticket/uuid、本机设备 ID 和页面 cookie（文件权限在 POSIX 上为 600）；
-- `settings.json`：上次使用商品 ID、开售时间、重试间隔等界面设置；
-- `logs/app.log`：本地运行日志；
-- `payment_qr/`：下单成功后的支付二维码图片；
-- `exports/`：导出的演出/票档抢票配置（JSON，可用「导入配置」恢复），
-  以及导出的登录态文件 `xmt-login-*.json`（**含 ticket/uuid，等同账号密码**，
-  权限 600，仅限本人可信设备迁移，用完请删除）。
-
-设置环境变量 `XMT_DATA_DIR` 可指定其他数据目录。若用户主目录不可写，程序会依次退回到
-项目/可执行文件旁的 `xmt_data` 或系统临时目录；当前实际路径显示在界面“使用说明”中。
-
-**注意：`credentials.json` 中含有可登录你小芒账号的 ticket，请勿分享、上传或提交到 Git。**
-本项目的 `.gitignore` 已忽略本地数据目录和 cookie/凭据文件。
-
-## 本地构建
-
-需要 Python 3.11+ 与 [PyInstaller](https://pyinstaller.org/)。
+## 打包
 
 ```bash
-python -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python -m pip install "pyinstaller~=6.20.0"
+.venv/bin/pip install "pyinstaller~=6.20.0"
 .venv/bin/pyinstaller main.spec
 ```
 
-macOS 产物在 `dist/XiaomangTicket.app`；Windows 产物在 `dist\XiaomangTicket.exe`。构建产物未做
-code signing/notarization；对外分发需要自行配置证书并遵守本仓库许可证。
+产物在 `dist/`：
 
-GitHub Actions 会自动构建三平台：
+- macOS：`dist/CppTicket.app`
+- Windows：`dist/CppTicket.exe`
 
-- `macos-14` → `xiaomang-ticket-macos-arm64.zip`
-- `macos-15-intel` → `xiaomang-ticket-macos-x64.zip`
-- `windows-latest` → `xiaomang-ticket-windows-x64.zip`
+## 权限与安全
 
-## 常见问题
-
-**浏览器没有自动打开？** 手动打开 `http://127.0.0.1:17870`；如果改过端口，使用对应端口。
-
-**端口被占用？** 使用 `ui --port 17871` 指定其他端口。
-
-**macOS 提示“应用已损坏”？** 通常是 Gatekeeper 隔离属性，执行上面的 `xattr` 命令；
-仍然失败时请确认下载的压缩包未被截断。
-
-**Windows 杀毒软件拦截？** PyInstaller 单文件程序容易被误报，确认来源后可选择允许。
-
-**登录触发滑块验证？** 在浏览器登录小芒网页版后导入登录态；当前版本不绕过验证码。
+- 默认只监听 `127.0.0.1`，不要把 `--host 0.0.0.0` 暴露到不可信网络。
+- 工具不会自动付款，也不会修改观演人、账号资料或订单。
+- 工具不会绕过验证码、答题、限流或设备指纹；遇到这些情况需要人工在官方渠道处理。
+- 请仅使用本人账号，并遵守目标平台规则与当地法律。

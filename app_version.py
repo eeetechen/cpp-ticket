@@ -27,7 +27,8 @@ def _read_pyproject_version() -> str:
 
 def get_app_version() -> str:
     """Return the installed package version, falling back to pyproject.toml."""
+
     try:
-        return version("xiaomang-ticket")
+        return version("cpp-ticket")
     except PackageNotFoundError:
         return _read_pyproject_version()

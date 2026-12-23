@@ -7,9 +7,12 @@ env/
 .idea/
 .vscode/
 .DS_Store
+.pytest_cache/
+.ruff_cache/
+.coverage
 
 # local runtime data (login state, logs, QR codes, built apps)
-xmt_data*/
+cpp_data*/
 data/
 logs/
 tmp/

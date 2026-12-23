@@ -1,1 +1,1 @@
-"""Command-line entrypoints for the Xiaomang ticket helper."""
+"""Command-line entrypoints for the CPP ticket helper."""

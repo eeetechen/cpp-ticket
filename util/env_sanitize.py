@@ -16,9 +16,5 @@ def sanitize_no_proxy_for_httpx() -> None:
         raw = os.environ.get(key)
         if not raw:
             continue
-        kept = [
-            entry
-            for entry in raw.split(",")
-            if entry.strip().lower() not in {"::1", "[::1]"}
-        ]
+        kept = [entry for entry in raw.split(",") if entry.strip().lower() not in {"::1", "[::1]"}]
         os.environ[key] = ",".join(kept)

@@ -1,186 +1,235 @@
-# 小芒 H5 接口与签名说明
+# AllCPP 网页端接口说明（非官方整理）
 
-本文记录本工具实现所依据的 H5 端协议，便于平台变更后维护。接口信息来自 2026 年 12 月公开的
-`m.ecom.mgtv.com` 前端脚本（`index.bfe129b7.js` 及相关 chunk）和公开接口的抓包验证。
-平台升级后实际参数/地址可能变化，请以实测为准。
+本文记录 `cpp-ticket` 用到的 AllCPP 网页端接口，方便维护。接口来自公开网页/公开 SPA
+打包文件的只读分析，**可能随平台更新而变化**。请勿用于绕过验证码、设备指纹、访问控制，
+也不要对平台进行高频压力测试。
 
-## 1. 请求通用参数与 `xm_dig_v1`
+## 域名
 
-除 `mgenuc` 登录接口外，主要接口在 `https://mgecom.api.mgtv.com`；搜索在
-`https://mgesq.api.mgtv.com`；手机验证码/登录在 `https://mgenuc.api.mgtv.com`；
-订单队列在 `https://mgexh.api.mgtv.com`。
+| 用途 | 域名 |
+| --- | --- |
+| 活动详情、票档、购票人、下单 | `https://www.allcpp.cn` |
+| 登录、账号信息、短信 | `https://user.allcpp.cn` |
+| Web SPA | `https://cp.allcpp.cn` |
 
-每个由 Axios 发出的请求都带有公共参数：
+浏览器 SPA 会携带 `.allcpp.cn` 域下的 Cookie 跨域访问 `user.allcpp.cn` 与 `www.allcpp.cn`。
+本工具使用两个核心 Cookie：
 
-```text
-device, deviceid, did, osVersion, mod, mf, net, callback,
-_support=10100001, osType=h5, h5osSys=ios, src="", origin=mweb,
-rch="", source_channel="", uastr=<User-Agent>, smVersion=1.0.0,
-app_key=xmweb
+- `token`：账号令牌，登录成功响应的 JSON/Set-Cookie 中返回；
+- `JSESSIONID`：传统票务接口的会话 Cookie。
+
+请求统一带 `ErrorWrap: json` 等浏览器头。**不带 `ErrorWrap` 时，未登录请求可能返回登录 HTML；
+带上后则更常返回 JSON/HTML 重定向，便于客户端判断。**
+
+## 登录
+
+### 账号密码登录
+
+```http
+POST https://user.allcpp.cn/api/login/normal
+Content-Type: application/x-www-form-urlencoded
+
+account=<手机号/邮箱/账号>
+password=<密码>
+phoneAccountBindToken=
+thirdAccountBindToken=
 ```
 
-已登录时额外带 `uuid`、`ticket`（来自登录态）。H5 也会把这两个值写入 `.mgtv.com` 的 cookie
-（`uuid`、`HDCN`）。
+成功响应 JSON 含 `token`，`Set-Cookie` 设置 `token` 与 `JSESSIONID`。失败时可能返回 HTTP 500，
+正文为：
 
-GET 请求把公共参数、业务参数一起放在 query；JSON POST 把公共参数合并进 JSON body；
-表单 POST 把公共参数合并进 form body。
-
-`xm_dig_v1` 的算法：
-
-1. 解析 query（URL 解码、`+` 当空格），删除 `dysign`，保留其他字段；
-2. 如果调用方传入了 JSON 对象 body，排序对象键后序列化成紧凑 JSON，作为 `body` 字段加入；
-3. 删除空字符串/null 的顶层字段，按 key 排序，序列化成不 URL 编码的 `k=v` 形式；
-4. 拼接 `&app_secret=004936783f4854b1825a027e3d6f2cd6`，整体转小写，取 MD5。
-
-表单请求的 body 不参与签名（H5 先把表单转成 `URLSearchParams` 再调用签名器）。所有业务请求
-最后把签名写入 query 的 `xm_dig_v1`。`xiaomang/crypto.py` 中的 `xm_dig_v1` 与 H5 的
-`xP()` 行为一致，测试包含 H5 抓包向量。
-
-## 2. `dysign` 与 `masign`
-
-H5 在订单预检/下单接口上还会附加两个字段：
-
-- `dysign`：`Base64(XXTEA(JSON, key))`，JSON 为
-  `{"uuid":user_uuid,"reunixtime":server_seconds}`；
-- `masign`：同结构但多一个随机 `salt`，并要求 Base64 文本满足平台版本字段给定的前后缀条件
-  （当前 `version_ma_big=2xiaomang`、`version_ma_si=xm`）。
-
-密钥是字符串的 MD5（小写十六进制）：
-
-```text
-dy: string xiaomang = "<uuid>|<version>";
-ma: string ma = "<uuid>|<version>";
+```json
+{"code": -998, "description": "账号不存在,或者密码错误", "success": false}
 ```
 
-`version` 来自登录后 `GET /user/home/info` 的 `data.version`（H5 当前返回空字符串），
-`version_ma_*` 也来自该响应。`reunixtime = floor(server_now_ms / 1000)`；`salt` 的 H5 表达式为：
+### 发送短信验证码
 
-```text
-(floor(random() * 2**32) + 1) * 38833
+当前 SPA 调用：
+
+```http
+GET https://user.allcpp.cn/api/code/phone/web?country=86&phone=13800000000&sign=<md5(phone+"sms")>
 ```
 
-XXTEA 与常见实现一致：字符串 UTF-8、数据末尾追加长度、key 为 MD5 十六进制字符串的字节。
-`masign` 循环到 `candidate <= version_ma_big and version_ma_si in candidate` 为止
-（H5 上限 100000 次）。
+`sign` 为 `md5(f"{phone}sms")`。返回纯文本/JSON，成功包含 `SUCCESS`/`提交成功`。
+旧版 `/api/code/phone?country=&phone=` 仅作为回退。
 
-## 3. 登录
+### 短信验证码登录
 
-### 发送验证码
+```http
+POST https://user.allcpp.cn/api/login/phone/code?country=86&phone=...&phoneCode=...&thirdAccountBindToken=
+Content-Type: application/x-www-form-urlencoded
 
-`GET https://mgenuc.api.mgtv.com/v3/GetMobileCode`
-
-```text
-invoker=mecom
-operation=mobilecodelogin
-mobile=AES-ECB-PKCS7-Base64(手机号)
-smscode=86                      # 国家/地区码，不是短信验证码
-xmencrypt=1
-sign=md5(lower("invoker=mecom&mobile=<手机号>&operation=mobilecodelogin&secret_key=2121mab10235cb"))
+（空 body）
 ```
 
-AES 密钥固定为 `mgeXmAesKey16bit`。响应 code=200 或 106 视为发送成功；2199/2299 表示需要 H5
-滑块验证。
+当前 SPA 将参数放在 query，POST 空 body。成功后同样返回 `token` 并设置 Cookie。
 
-### 验证码登录
+### 账号信息
 
-`POST https://mgenuc.api.mgtv.com/MobileCodeLogin`
-
-无 body，参数放在 query：
-
-```text
-invoker=mecom
-mobile=AES(手机号)
-smscode=86                      # 国家/地区码
-mobilecode=AES(短信验证码)
-xmencrypt=1
+```http
+GET https://user.allcpp.cn/rest/my
 ```
 
-登录成功时 `data` 含 `uuid`、`ticket`；若 `relate_mobile=false`，需要先在官方 App 绑定手机号。
-之后用 `GET /GetUserInfo?ticket=...&invoker=mecom&t=...` 校验并读取昵称。
+需要 `token` Cookie。返回用户对象，关键字段：
 
-## 4. 演出、票档与观演人
+- `id`
+- `nickname`
+- `account` / `phone`
+- `accountStatus`：`1` 为正常；`2` 表示尚未完成答题，不能购票。
 
-- `GET /goods/info/dynamic?goods_id=...&jd_province=&jd_city=&area_switch=0`：商品/票档/库存；
-  `goods_type` 为 12 或 29 且带 `ticket_info` 时是演出票。
-- `POST /search/commodity`：关键词搜索（`keyword/sugg/pageNum/pageSize/orderBy/order/forbidCorrection/filter/qsrc/origin_filter`）。
-- `GET /idcard/list?act_id=...&ticket_sku_id=...`：可用的实名观演人；
-  `act_id`、`ticket_sku_id` 来自商品详情的 `ticket_info.act_id` 与 SKU 的
-  `xiaomang_ticket_info.sku_id`。
-- `GET /ticket/setting?goods_id=...`：官方抢票预设置（地址、备注预填、预约等）。
+## 活动与票档
 
-票档库存按钮主要看 `buy_limit_count` 和 `store_count_text`：`buy_limit_count=0` 且显示无货
-通常表示售罄/不可购买；开售前的 `status=-4` 可配合 `online_time_sec` 倒计时。
+### 活动详情（公开）
 
-## 5. 下单
-
-### 预检
-
-`GET /order/goods/check`
-
-```text
-goods_id, sku_id, goods_num, coupon_code_id=0, dysign
+```http
+GET https://www.allcpp.cn/allcpp/event/getEventMainModel.do?eventMainId=7454
 ```
 
-响应提供订单类型、实名观演人要求、地址/联系人、备注预填与 `id_card` 等信息。H5 在下单前调用它，
-本工具也在开售后、提交订单前刷新该接口。
+主要字段：`id`、`name`、`typeName`、`cityName`、`areaName`、`enterAddress`、`enterTime`、
+`endTime`、`logoPic.picUrl`、`description`。注意 `description` 是活动介绍 HTML，不是错误信息。
 
-### 订单队列
+### 票档列表
 
-H5 优先调用：
-
-`POST https://mgexh.api.mgtv.com/order/create?client_order_type=<order_type>`
-
-JSON body 是公共参数合并后的订单载荷。响应 `data`：
-
-```text
-order_status=0      # 已出结果，order_result 为 {code,msg,data}
-order_status=1/2    # 处理中/排队，使用 task_id 轮询
-order_status=10000  # 回退到直接下单
+```http
+GET https://www.allcpp.cn/allcpp/ticket/getTicketTypeList.do?eventMainId=7454
 ```
 
-轮询接口：`GET /order/query?task_id=...`。队列任务提交后，本工具不会因为用户点击“停止”而撤销
-已提交的排队任务，会等待结果，避免丢单。
+在带上 `ErrorWrap: json` 时当前可匿名访问；未登录情况下旧接口可能重定向到登录页。
 
-### 直接下单
+响应结构：
 
-`POST https://mgecom.api.mgtv.com/order/goods/order`
+```json
+{
+  "ticketMain": {
+    "id": 2033,
+    "name": "COMICUP 33 游客票",
+    "eventName": "COMICUP 33",
+    "eventMainId": 7454,
+    "type": 0
+  },
+  "ticketTypeList": [
+    {
+      "id": 6525,
+      "ticketName": "DAY1 普通票",
+      "ticketPrice": 10800,
+      "ticketDescription": "...",
+      "remainderNum": 4,
+      "purchaseNum": 4,
+      "lockNum": 0,
+      "sellStartTime": 1798020000000,
+      "realnameAuth": true,
+      "square": "DAY1"
+    }
+  ]
+}
+```
 
-query 带 `client_order_type`、`dysign`、`masign`、`app_key`，JSON body 同样为公共参数合并后的
-订单载荷。队列返回 10000 或明确不可用时才回退到这里，不在网络结果不确定时重试，防止重复下单。
+- 价格单位为分。
+- `sellStartTime` 可能是毫秒时间戳，也可能是北京时间字符串；`cpp_ticket.models.parse_time_ms`
+  两种都支持。
+- `remainderNum` 为剩余数量；`purchaseNum` 为每人限购；`lockNum` 为当前已锁定/占用数量。
+- `realnameAuth` 为 true 时，下单需要提供与数量一致的实名购票人 ID。
+- `square` 用于区分多日票（如 `DAY1`、`DAY2`）。
 
-### 订单载荷要点
+### 实名购票人
 
-- `goods_id`、`sku_id`（数字 SKU ID）、`goods_num`；
-- `idcard_ids`：实名观演人 ID 逗号分隔，来自 `/idcard/list`；
-- `contact_no`、`contact_iso_code`；`address_id`、`idcard`、`idname`（预检返回时携带）；
-- `store_coupon`、`coupon_code_id_str`、`packet_code_id`、`use_credits`；
-- `user_note_list`（每个子订单一个普通备注字符串）与 `custom_note`（每个子订单一个 `[{id,note}]`
-  数组；H5 的字段名就是 `custom_note`，不是 `custom_note_list`）；
-- `sessionid`、`order_source=8`（H5 浏览器）、`rch`、来源字段；
-- `take_group=false`、`seat_ids=""` 等 H5 固定/可选字段。
+```http
+GET https://www.allcpp.cn/allcpp/user/purchaser/getList.do
+```
 
-## 6. 支付
+需要登录。返回数组，每项含 `id`、`realname`、`idcard`、`mobile`、`validType`。
 
-- `GET /payment/list?forder_id=<forder_id>&browser_type=1` 获取支付渠道；
-- `POST /payment/get_code?dysign=...`（form）：
+## 下单
 
-  ```text
-  order_id=<forder_id>
-  pay_code=alipay|wechat|huabei
-  pay_code_num=EComAlipayWapPay|ECOMWEIXINH5PAY
-  return_url=<订单详情 URL>
-  browser_type=1
-  wechat_pay_type=0
-  ```
+### 请求签名
 
-响应可能是 `{is_quick_pay, data:{url}}`；本工具提取 URL 后生成二维码/链接供用户自行支付。
-支付接口不会自动确认/取消订单。
+购票请求每次生成 32 位随机 nonce 和秒级时间戳：
 
-## 7. 调试建议
+```text
+sign = md5("2x052A0A1u222" + timestamp + nonce + ticketTypeId + "2sFRs")
+```
 
-- 先在不登录状态下验证商品与搜索接口；本工具用真实公开商品测试过签名与解析。
-- 登录/下单需要真实账号，测试时请先在低风险场次验证，不要高频请求。
-- 若接口返回 `"请重新登录"`，优先检查登录态/登录态过期；若返回 2199/2299，说明需要滑块验证，
-  应改为浏览器登录后导入。
-- 本工具只实现演出票务的标准下单链路，不保证所有特殊活动（选座、拼团、定金、复杂自定义备注等）
-  均可下单。
+先按字符串拼接，再对 UTF-8 字节取 MD5 十六进制摘要。nonce 字符集与网页端一致：
+
+```text
+ABCDEFGHJKMNPQRSTWXYZabcdefhijkmnprstwxyz2345678
+```
+
+`cpp_ticket/signing.py` 中包含实现与测试向量。
+
+### 微信支付（PC 扫码）
+
+```http
+POST https://www.allcpp.cn/allcpp/ticket/buyTicketWeixin.do
+    ?ticketTypeId=6525
+    &count=1
+    &nonce=<nonce>
+    &timeStamp=<timestamp>
+    &sign=<sign>
+    &payType=0
+    &purchaserIds=1,2
+```
+
+`purchaserIds` 用逗号连接；不需要实名时可省略。网页端 POST 的 body 为空。
+
+成功：
+
+```json
+{
+  "isSuccess": true,
+  "result": {
+    "orderid": 123456,
+    "code": "weixin://wxpay/bizpayurl?pr=..."
+  }
+}
+```
+
+`result.code` 会被前端直接渲染成二维码。本工具把二维码保存为本地 PNG。
+
+### 支付宝
+
+```http
+POST https://www.allcpp.cn/allcpp/ticket/buyTicketAlipay.do
+    ?ticketTypeId=6525
+    &count=1
+    &nonce=<nonce>
+    &timeStamp=<timestamp>
+    &sign=<sign>
+    &ticketInfo=7454,1,10800
+    &purchaserIds=1,2
+```
+
+`ticketInfo` 是 `eventMainId,count,totalPrice` 的逗号拼接，`totalPrice` 单位为分。
+成功时 `result.body` 是网页端会自动提交到支付宝的 HTML 表单。
+
+### 错误/风控响应
+
+- `isSuccess: false` 且带 `message`：显式拒绝。常见消息包括“库存不足”“尚未开售”“限购”“请完成人机校验”。
+- HTTP 302/重定向到 `/login` 或返回登录 HTML：登录态失效。
+- HTTP 500 且带 JSON：本工具在下单流程中将其视为**结果不确定**，停止重试，避免重复订单。
+- 网络读超时/连接中断：同样视为结果不确定。
+
+本工具不会自动完成 `aliyun` 滑块（`NoCaptcha`）或答题。遇到“请完成人机校验”时会停止并提示：
+
+> 到 CPP 官网/App 手动完成验证，重新登录或导入最新 Cookie 后再试。
+
+## 待付款订单
+
+```http
+GET https://www.allcpp.cn/api/tk/getList.do?type=0&sort=0&index=1&size=30
+```
+
+需要登录。响应 `result.data` 为数组，字段包括 `id`、`eventName`、`ticketName`、`square`、
+`ticketCount`、`state` 等。以下单成功后返回的 `orderid` 可在此列表中核对是否出现。
+
+## 参考行为
+
+- 活动链接格式：`https://cp.allcpp.cn/#/ticket/detail?event=7454`；
+  旧活动页格式：`https://www.allcpp.cn/allcpp/event/eventMain.do?eventMainId=7454`。
+- 票档列表会按 `ticketMainId`、`square`、价格、ID 排序，以便界面稳定显示。
+- 下单成功后本工具会尝试查询待付款列表；查询失败只记录警告，不影响已成功创建的订单。
+
+## 更新记录
+
+- 2026-12-23：整理自当前 CPP Web SPA 的公开打包文件与只读接口探测；当前票档接口在带上
+  `ErrorWrap: json` 时可匿名读取。若平台后续修改字段或新增校验，需要同步更新客户端。

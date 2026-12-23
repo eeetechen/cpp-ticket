@@ -1,86 +1,143 @@
 from __future__ import annotations
 
-import json
-from pathlib import Path
-
-from xiaomang.models import TicketProduct, parse_order_details
-
-FIXTURES = Path(__file__).parent / "fixtures"
-
-
-def _load(name: str) -> dict:
-    return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
-
-
-def test_ticket_product_parsing_and_availability():
-    product = TicketProduct.from_api(_load("product_onsale.json"))
-    assert product.is_ticket
-    assert product.goods_name.startswith("【益阳】")
-    assert product.goods_id == 279306
-    assert len(product.skus) == 3
-    assert product.realname_required
-    assert product.available_skus()
-    sku = product.find_sku(1782927)
-    assert sku is not None
-    assert sku.title == "2027.01.17 周末 19:00 / 看台480元"
-    assert sku.price_yuan == "480"
-    assert sku.is_available(product.status)
-    assert "内场780元" in product.describe()
+from cpp_ticket.models import (
+    Credentials,
+    EventInfo,
+    Purchaser,
+    RunConfig,
+    TicketData,
+    TicketType,
+    mask_idcard,
+    mask_phone,
+    parse_time_ms,
+)
 
 
-def test_sold_out_ticket_is_not_available():
-    product = TicketProduct.from_api(_load("product_soldout.json"))
-    assert product.is_ticket
-    assert product.status == -2
-    assert not product.available_skus()
-    assert all(sku.buy_limit_count == 0 for sku in product.skus)
-    assert "无货" in product.skus[0].store_count_text
+def test_parse_time_ms_supports_milliseconds_and_beijing_strings():
+    assert parse_time_ms(1798020000000) == 1798020000000
+    assert parse_time_ms("1798020000") == 1798020000000
+    assert parse_time_ms("2026-12-23 18:00:00") == 1798020000000
+    assert parse_time_ms("2026-12-23T10:00:00Z") == 1798020000000
+    assert parse_time_ms("") is None
+    assert parse_time_ms("not-a-time") is None
 
 
-def test_order_response_wrappers():
-    direct = {
-        "order_list": [{"order_id_str": "O-1"}],
-        "forder_id_str": "F-1",
-        "pay_price": 48000,
-    }
-    parsed = parse_order_details(direct)
-    assert parsed.order_id == "O-1"
-    assert parsed.forder_id == "F-1"
-    assert parsed.pay_price == 48000
-    assert parsed.order_detail_url.endswith("/order-detail/O-1?forder_id=F-1")
-
-    nested = {"code": 200, "data": direct}
-    assert parse_order_details(nested).order_id == "O-1"
-    assert parse_order_details(None).order_id == ""
-
-
-def test_sale_start_from_absolute_online_time_ms():
-    data = _load("product_onsale.json")
-    data["online_time_ms"] = 1798718400000  # 2026-12-31 20:00:00 +08:00
-    product = TicketProduct.from_api(data)
-    assert product.sale_start_ms() == 1798718400000
-    assert product.format_sale_start(1798718400000) == "2026-12-31 20:00:00"
-    assert "2026-12-31 20:00:00" in product.describe()
+def test_event_info_from_api():
+    event = EventInfo.from_api(
+        {
+            "id": 7454,
+            "name": "COMICUP 33",
+            "typeName": "综合同人展",
+            "cityName": "上海",
+            "areaName": "青浦",
+            "enterAddress": "国家会展中心（上海）",
+            "enterTime": 1798214400000,
+            "endTime": 1798300800000,
+            "logoPic": {"picUrl": "/2026/12/test.jpg"},
+            "description": "<p>介绍</p>",
+        }
+    )
+    assert event.id == 7454
+    assert event.name == "COMICUP 33"
+    assert event.place == "上海 · 青浦 · 国家会展中心（上海）"
+    assert event.date_range.startswith("2026-12-26 00:00:00")
+    assert event.logo_url == "https://imagecdn3.allcpp.cn/upload/2026/12/test.jpg"
 
 
-def test_sale_start_from_seconds_payload_variant():
-    data = _load("product_onsale.json")
-    data["online_time_ms"] = 1798718400  # seconds instead of ms
-    product = TicketProduct.from_api(data)
-    assert product.sale_start_ms() == 1798718400000
+def test_ticket_type_label_and_availability():
+    ticket = TicketType.from_api(
+        {
+            "id": 6525,
+            "ticketName": "DAY1 普通票",
+            "ticketPrice": 10800,
+            "remainderNum": 4,
+            "purchaseNum": 4,
+            "lockNum": 1,
+            "sellStartTime": 1798020000000,
+            "realnameAuth": True,
+            "square": "DAY1",
+        }
+    )
+    assert ticket.price_yuan == "108"
+    assert ticket.label == "DAY1 普通票｜¥108｜余票 4｜DAY1｜需实名"
+    assert ticket.realname_auth is True
+    assert ticket.sale_start_text == "2026-12-23 18:00:00"
+    assert ticket.available_for(1, now_ms=1798020000001) is True
+    assert ticket.available_for(4, now_ms=1798020000001) is False
+    assert ticket.available_for(1, now_ms=1798019999999) is True
+    assert ticket.available_for(0, now_ms=1798020000001) is False
 
 
-def test_sale_start_from_status_countdown():
-    data = _load("product_onsale.json")
-    data["status"] = -4
-    data["online_time_sec"] = 300
-    data["server_time_int"] = 1798718100000
-    data.pop("online_time_ms", None)
-    product = TicketProduct.from_api(data)
-    assert product.sale_start_ms() == 1798718100000 + 300 * 1000
+def test_ticket_data_find_and_earliest_sale():
+    first = TicketType.from_api({"id": 1, "ticketName": "A", "sellStartTime": 2000000000000})
+    second = TicketType.from_api({"id": 2, "ticketName": "B", "sellStartTime": 1000000000000})
+    data = TicketData(
+        event=EventInfo(id=1, name="Event"),
+        tickets=[first, second],
+        ticket_main={"eventName": "Event"},
+    )
+    assert data.find(2) is second
+    assert data.find(999) is None
+    assert data.earliest_start_ms == 1000000000000
 
 
-def test_sale_start_none_when_already_on_sale():
-    product = TicketProduct.from_api(_load("product_onsale.json"))
-    assert product.sale_start_ms() is None
-    assert "开售时间" not in product.describe()
+def test_purchaser_masks_sensitive_fields():
+    purchaser = Purchaser.from_api(
+        {
+            "id": 7,
+            "realname": "张三",
+            "idcard": "310101199001011234",
+            "mobile": "13800000000",
+            "validType": 0,
+        }
+    )
+    assert "张三" in purchaser.label
+    assert "310" in purchaser.label
+    assert "1234" in purchaser.label
+    assert "19900101" not in purchaser.label
+    assert "138****0000" in purchaser.label
+
+
+def test_mask_helpers():
+    assert mask_phone("13800000000") == "138****0000"
+    assert mask_idcard("310101199001011234").startswith("310")
+    assert mask_idcard("") == "未提供证件号"
+
+
+def test_credentials_roundtrip_and_token_cookie():
+    credentials = Credentials(
+        token="tok",
+        account="13800000000",
+        cookies={"JSESSIONID": "sid"},
+        user_id=42,
+        nickname="N",
+        account_status=1,
+    )
+    restored = Credentials.from_dict(credentials.to_dict())
+    assert restored.token == "tok"
+    assert restored.cookies["token"] == "tok"
+    assert restored.cookies["JSESSIONID"] == "sid"
+    assert restored.jsessionid == "sid"
+    assert restored.is_logged_in is True
+    assert "已登录" in restored.safe_summary()
+
+
+def test_run_config_normalization():
+    config = RunConfig(
+        event_id="7454",
+        ticket_type_id="6525",
+        count=99,
+        purchaser_ids=["3", 3, 4, 0],
+        interval_ms=10,
+        duration_minutes=999,
+        payment_channel="unknown",
+        submit_at_start=0,
+    ).normalized()
+    assert config.event_id == 7454
+    assert config.ticket_type_id == 6525
+    assert config.count == 4
+    assert config.purchaser_ids == [3, 4]
+    assert config.interval_ms == 250
+    assert config.duration_minutes == 120
+    assert config.payment_channel == "wechat"
+    assert config.submit_at_start is False
