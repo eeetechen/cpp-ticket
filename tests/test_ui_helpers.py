@@ -166,3 +166,25 @@ def test_import_config_rejects_bad_json(tmp_path):
     result = ticker._import_config(str(path))
     assert len(result) == 16
     assert result[14].startswith("❌ 导入失败")
+
+
+def test_open_pay_page_without_any_result_returns_inline_hint(monkeypatch):
+    from app_cmd import ticker
+    from cpp_ticket.runner import RunManager
+    from cpp_ticket.store import CredentialStore
+
+    monkeypatch.setattr(ticker, "RUNNER", RunManager(CredentialStore()))
+    message = ticker._open_pay_page()
+    assert "当前没有可打开的支付宝付款页面" in message
+    assert "本轮用支付宝成功下单后" in message
+
+
+def test_clear_payment_ui_hides_previous_payment_artifacts():
+    from app_cmd import ticker
+
+    qr, pay, order, result, feedback = ticker._clear_payment_ui()
+    assert qr["visible"] is False
+    assert pay["visible"] is False
+    assert order["visible"] is False
+    assert result == ""
+    assert feedback == ""

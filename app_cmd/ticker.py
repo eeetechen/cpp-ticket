@@ -907,24 +907,42 @@ def _poll_run() -> tuple[str, str, str, Any, Any, Any]:
     )
 
 
-def _open_pay_page() -> None:
+def _open_pay_page() -> str:
     result = RUNNER.snapshot().result
     if not result or not result.pay_html_path:
-        gr.Warning("当前没有可打开的支付宝付款页面")
-        return
+        return (
+            "⚠️ 当前没有可打开的支付宝付款页面。"
+            "支付宝付款页只会在**本轮用支付宝成功下单后**生成；"
+            "如果你已经下过单，请到 CPP「我的票单」继续支付。"
+        )
     path = Path(result.pay_html_path)
     if not path.is_file():
-        gr.Warning("付款页面文件不存在")
-        return
+        return "⚠️ 付款页文件不存在，可能已过期；请到 CPP「我的票单」继续支付。"
     webbrowser.open(path.resolve().as_uri())
+    return "已尝试用默认浏览器打开支付宝付款页面；如果没有弹出，请到 CPP「我的票单」继续支付。"
 
 
-def _open_order_page() -> None:
+def _open_order_page() -> str:
     result = RUNNER.snapshot().result
     if not result or not result.order_detail_url:
-        gr.Warning("当前没有可打开的订单")
-        return
+        return (
+            "⚠️ 当前没有可打开的订单。"
+            "订单按钮只会在**本轮成功下单后**出现；如需查看旧订单，请打开 CPP「我的票单」。"
+        )
     webbrowser.open(result.order_detail_url)
+    return "已尝试在默认浏览器打开订单页面。"
+
+
+def _clear_payment_ui() -> tuple[Any, Any, Any, Any, str]:
+    """Hide payment artifacts from the previous run when a new run starts."""
+
+    return (
+        gr.update(value=None, visible=False),
+        gr.update(visible=False),
+        gr.update(visible=False),
+        "",
+        "",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1260,6 +1278,10 @@ def ui_cmd(
                         variant="secondary",
                         visible=False,
                     )
+                payment_feedback = gr.Markdown(
+                    "支付宝付款页只会在**本轮用支付宝下单成功后**生成；"
+                    "旧订单请使用 CPP「我的票单」。"
+                )
                 with gr.Column(elem_classes=["cpp-panel"]):
                     gr.Markdown("### 运行日志")
                     log_box = gr.Textbox(
@@ -1432,14 +1454,32 @@ def ui_cmd(
                 tickets_state,
             ],
             outputs=[run_feedback],
+        ).then(
+            fn=_clear_payment_ui,
+            inputs=None,
+            outputs=[
+                qr_image,
+                open_pay_button,
+                open_order_button,
+                result_html,
+                payment_feedback,
+            ],
         )
         stop_button.click(
             fn=_on_stop,
             inputs=None,
             outputs=[run_feedback],
         )
-        open_pay_button.click(fn=_open_pay_page, inputs=None, outputs=None)
-        open_order_button.click(fn=_open_order_page, inputs=None, outputs=None)
+        open_pay_button.click(
+            fn=_open_pay_page,
+            inputs=None,
+            outputs=[payment_feedback],
+        )
+        open_order_button.click(
+            fn=_open_order_page,
+            inputs=None,
+            outputs=[payment_feedback],
+        )
 
         timer = gr.Timer(0.7, active=True)
         timer.tick(
