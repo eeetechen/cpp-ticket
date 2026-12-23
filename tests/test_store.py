@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import os
 
+import pytest
+
+from xiaomang.models import Credentials
 from xiaomang.store import (
     CredentialStore,
     extract_login_state,
@@ -71,3 +74,76 @@ def test_settings_roundtrip(tmp_path):
         "goods_id": "123",
         "submit_at_start": True,
     }
+
+
+def test_login_export_roundtrip(tmp_path):
+    from xiaomang.store import (
+        build_login_export,
+        dump_login_export,
+        load_login_export,
+    )
+
+    creds = Credentials(
+        ticket="t-123",
+        uuid="u-456",
+        phone="13800138000",
+        area_code="86",
+        nickname="测试",
+        device_id="device",
+        session_id="sid",
+        cookies={"SESSIONID_KEY": "sid"},
+    )
+    payload = build_login_export(creds)
+    assert payload["schema"] == "xiaomang-ticket/login"
+    assert payload["login"]["ticket"] == "t-123"
+    assert "等同于账号密码" in payload["warning"]
+
+    path = dump_login_export(tmp_path / "login.json", payload)
+    if os.name != "nt":
+        assert path.stat().st_mode & 0o777 == 0o600
+
+    loaded = load_login_export(path)
+    assert loaded["ticket"] == "t-123"
+    assert loaded["uuid"] == "u-456"
+    assert loaded["phone"] == "13800138000"
+    assert loaded["area_code"] == "86"
+    assert loaded["cookies"] == {"SESSIONID_KEY": "sid"}
+
+
+def test_login_export_requires_login():
+    from xiaomang.store import build_login_export
+
+    with pytest.raises(ValueError, match="未登录"):
+        build_login_export(Credentials(device_id="d"))
+
+
+def test_login_file_validation(tmp_path):
+    import json as _json
+
+    from xiaomang.store import build_login_export, dump_login_export, load_login_export
+
+    creds = Credentials(ticket="t", uuid="u", device_id="d")
+    good = build_login_export(creds)
+
+    # wrong schema
+    bad = dict(good, schema="other/login")
+    p1 = dump_login_export(tmp_path / "a.json", bad)
+    with pytest.raises(ValueError, match="schema"):
+        load_login_export(p1)
+
+    # missing ticket
+    no_ticket = _json.loads(_json.dumps(good))
+    no_ticket["login"]["ticket"] = ""
+    p2 = dump_login_export(tmp_path / "b.json", no_ticket)
+    with pytest.raises(ValueError, match="ticket"):
+        load_login_export(p2)
+
+    # not JSON
+    p3 = tmp_path / "c.json"
+    p3.write_text("{oops", encoding="utf-8")
+    with pytest.raises(ValueError, match="JSON"):
+        load_login_export(p3)
+
+    # missing file
+    with pytest.raises(ValueError, match="无法读取"):
+        load_login_export(tmp_path / "missing.json")

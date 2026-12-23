@@ -44,6 +44,8 @@ body.dark .gradio-container {
 
     --input-background-fill: #ffffff;
     --input-background-fill-hover: #f9fafb;
+    /* Gradio's dark theme sets this to #27272a (near-black). */
+    --input-background-fill-focus: #ffffff;
     --input-text-color: #111827;
     --input-placeholder-color: #6b7280;
     --input-border-color: #d1d5db;
@@ -116,6 +118,23 @@ body.dark .gradio-container {
     opacity: 1 !important;
 }
 
+/* Gradio's searchable-dropdown input uses a hardcoded .subdued gray
+ * (#bbbbcc) for typed filter text; force readable ink instead. */
+.gradio-container input.subdued {
+    color: #111827 !important;
+}
+
+/* Gradio's File dropzone: separator text is hardcoded light gray, and the
+ * label pill gets a near-black background in dark mode. */
+.gradio-container .or {
+    color: #6b7280 !important;
+}
+
+.gradio-container label.float {
+    background: #ffffff !important;
+    color: #111827 !important;
+}
+
 /* 3b) 聚焦态：浏览器原生焦点框（Safari/Firefox 的 :focus outline）会画成
  * 近黑色方框，这里统一去掉，改成与主题一致的橙色描边 + 柔和光晕。
  * 复选框/单选/滑块保留原生焦点样式以保证可访问性。 */
@@ -132,6 +151,7 @@ body.dark .gradio-container {
 .gradio-container select:focus,
 .gradio-container select:focus-visible {
     outline: none !important;
+    background-color: #ffffff !important;
     border-color: #c2410c !important;
     box-shadow: 0 0 0 3px rgba(194, 65, 12, 0.16) !important;
 }
@@ -450,6 +470,14 @@ button[role="tab"][aria-selected="true"] {
 
 .xm-log textarea::placeholder {
     color: #9ca3af !important;
+}
+
+.xm-log textarea:focus,
+.xm-log textarea:focus-visible {
+    background: #111827 !important;
+    color: #f3f4f6 !important;
+    border-color: #374151 !important;
+    box-shadow: 0 0 0 3px rgba(194, 65, 12, 0.24) !important;
 }
 
 .xm-qr {

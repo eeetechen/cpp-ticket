@@ -42,7 +42,13 @@ from xiaomang.runner import (
     RunResult,
     parse_start_time,
 )
-from xiaomang.store import CredentialStore, extract_login_state
+from xiaomang.store import (
+    CredentialStore,
+    build_login_export,
+    dump_login_export,
+    extract_login_state,
+    load_login_export,
+)
 
 STORE = CredentialStore()
 RUNNER = RunManager(STORE)
@@ -464,7 +470,7 @@ def _export_config(
     return gr.update(value=str(path), visible=True), feedback
 
 
-_IMPORT_OUTPUT_COUNT = 15
+_IMPORT_OUTPUT_COUNT = 16  # ...event fields..., feedback, run-tab summary
 
 
 def _import_config(file_path: Any) -> tuple[Any, ...]:
@@ -479,7 +485,9 @@ def _import_config(file_path: Any) -> tuple[Any, ...]:
         return tuple(updates)
 
     if not file_path:
-        return _fail("请先选择要导入的 JSON 配置文件。")
+        # The user cleared the file picker (change fires with None); keep the
+        # previous feedback instead of raising an error.
+        return tuple(noop for _ in range(_IMPORT_OUTPUT_COUNT))
     try:
         cfg = import_config(str(file_path))
     except ValueError as exc:
@@ -544,6 +552,29 @@ def _import_config(file_path: Any) -> tuple[Any, ...]:
         f"✅ 配置导入成功：{product.goods_name}｜{sku.title}｜×{cfg.goods_num}。"
         "已回填演出、票档、数量、联系人、开售时间与抢票设置；"
         "观演人已按当前账号可用列表勾选。"
+    )
+    mode_labels = {
+        "auto": "自动（订单队列优先，必要时回退直接下单）",
+        "queue": "仅订单队列",
+        "direct": "直接下单",
+    }
+    start_text = str(run.get("start_time") or "").strip()
+    updates[15] = (
+        "### 当前要抢的配置（已导入）\n"
+        f"- **演出**：{product.goods_name}（商品 ID `{goods_id}`）\n"
+        f"- **票档**：{sku.title}（SKU `{sku.sku_id}`）｜数量 **×{cfg.goods_num}**\n"
+        f"- **观演人**：{len(cfg.viewer_ids)} 位（来自配置，已按账号可用列表勾选）\n"
+        f"- **开售时间**：{start_text or '未设置（留空 = 立即运行）'}（北京时间）\n"
+        f"- **重试**：{int(run.get('interval_ms') or DEFAULT_INTERVAL_MS)} ms｜"
+        f"最长 {int(run.get('duration_minutes') or DEFAULT_DURATION_MINUTES)} 分钟｜"
+        f"{mode_labels.get(str(run.get('order_mode') or 'auto'), '自动')}｜"
+        f"{'开售瞬间直接下单重试' if run.get('submit_at_start', True) else '有票才下单（蹲回流）'}\n"
+        f"- **联系人**：{_mask_phone(str(run.get('contact_phone') or '')) or '-'}"
+        + (
+            "｜自动获取支付码"
+            if run.get("auto_payment", True)
+            else "｜不自动获取支付码"
+        )
     )
     gr.Info("配置导入成功")
     return tuple(updates)
@@ -721,6 +752,99 @@ def _logout() -> tuple[str, str, Any, str]:
         "已退出登录。",
         gr.update(choices=[], value=None),
         "已退出登录。",
+    )
+
+
+def _export_login_state() -> tuple[Any, str]:
+    """Export ticket/uuid/cookies to a local JSON file (owner-only perms)."""
+
+    credentials = STORE.load()
+    if not credentials.is_logged_in:
+        gr.Warning("请先登录，再导出登录态")
+        return (
+            gr.update(value=None, visible=False),
+            "❌ 当前未登录，无法导出登录态。",
+        )
+    payload = build_login_export(credentials)
+    STORE.ensure_dir()
+    export_dir = STORE.root / "exports"
+    export_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(CN_TZ).strftime("%Y%m%d-%H%M%S")
+    path = dump_login_export(export_dir / f"xmt-login-{stamp}.json", payload)
+    account = credentials.nickname or credentials.phone or "小芒账号"
+    feedback = (
+        f"✅ 已导出登录态：**{_e(account)}**。\n\n"
+        "⚠️ **该文件包含 ticket/uuid，等同于账号密码**，请勿分享或上传；"
+        "只在自己可信的电脑之间迁移时使用，用完建议删除。\n\n"
+        f"文件：`{path}`（POSIX 下权限为 600）"
+    )
+    return gr.update(value=str(path), visible=True), feedback
+
+
+def _import_login_file(
+    file_path: Any,
+    goods_input: str,
+    sku_value: str,
+    quantity: int,
+) -> tuple[Any, ...]:
+    """Restore login state from an exported file, then refresh viewers."""
+
+    if not file_path:
+        # The user cleared the file picker; keep the previous feedback.
+        noop = gr.update()
+        return (noop, noop, noop, noop, noop)
+    try:
+        login = load_login_export(str(file_path))
+    except ValueError as exc:
+        return (
+            _account_html(),
+            f"❌ {exc}",
+            gr.update(),
+            gr.update(),
+            "",
+        )
+
+    stored = STORE.load()
+    client = XiaomangClient(
+        Credentials(
+            device_id=stored.device_id,
+            phone=login["phone"] or stored.phone,
+            area_code=login["area_code"],
+        )
+    )
+    try:
+        credentials = client.import_login_state(
+            login["ticket"],
+            login["uuid"],
+            phone=login["phone"],
+            area_code=login["area_code"],
+            extra_cookies=login["cookies"],
+        )
+        STORE.save(client.capture_session())
+    except XiaomangError as exc:
+        return (
+            _account_html(),
+            f"❌ 登录态文件校验失败：{_e(exc)}（文件可能已过期或被篡改）",
+            gr.update(),
+            gr.update(),
+            "",
+        )
+
+    account = credentials.nickname or credentials.phone or "小芒账号"
+    viewer_update, viewer_info = _load_event_viewers(
+        XiaomangClient(credentials),
+        goods_input,
+        sku_value,
+        quantity,
+    )
+    contact = (credentials.phone or login["phone"] or "").strip()
+    return (
+        _account_html(),
+        f"✅ 登录态导入成功：**{_e(account)}**（已向小芒校验有效）。"
+        "建议用完后删除该文件。",
+        gr.update(value=contact) if contact else gr.update(),
+        viewer_update,
+        viewer_info,
     )
 
 
@@ -1050,6 +1174,27 @@ def ui_cmd(
                         "<div class='xm-note'>登录态只保存在本机凭据文件中，"
                         "不会上传到第三方服务。请勿分享 cookie 或在公共电脑上保存。</div>"
                     )
+                    gr.Markdown("### 登录态文件（跨设备迁移）")
+                    with gr.Row():
+                        export_login_button = gr.Button(
+                            "导出登录态",
+                            variant="secondary",
+                            elem_classes="xm-stop-btn",
+                        )
+                        import_login_file = gr.File(
+                            label="导入登录态（JSON）",
+                            file_types=[".json"],
+                            type="filepath",
+                            scale=2,
+                        )
+                    export_login_file = gr.File(
+                        label="导出的登录态文件", visible=False
+                    )
+                    login_file_feedback = gr.Markdown(
+                        "把本机登录态（ticket/uuid）导出为文件，可在另一台电脑导入，"
+                        "免去重新短信登录。**文件等同账号密码**：仅限本人可信设备之间"
+                        "迁移，勿分享；导入时会先向小芒校验有效性。"
+                    )
 
             with gr.Tab("演出与票档", id="event"):
                 with gr.Column(elem_classes=["xm-panel"]):
@@ -1140,6 +1285,17 @@ def ui_cmd(
 
             with gr.Tab("开始抢票", id="run"):
                 with gr.Column(elem_classes=["xm-panel"]):
+                    gr.Markdown("### 导入抢票配置")
+                    run_import_file = gr.File(
+                        label="导入抢票配置（JSON）",
+                        file_types=[".json"],
+                        type="filepath",
+                    )
+                    run_import_summary = gr.Markdown(
+                        "在这里导入「演出与票档」页导出的 xmt-config JSON，"
+                        "下方会显示**要抢的演出、票档、数量与开售时间**概要，"
+                        "并自动回填全部抢票设置——开抢前先核对这里。"
+                    )
                     gr.Markdown("### 开售与重试设置")
                     with gr.Row():
                         start_time_input = gr.Textbox(
@@ -1293,6 +1449,22 @@ def ui_cmd(
             inputs=None,
             outputs=[account_html, login_feedback, viewers_dropdown, viewer_info],
         )
+        export_login_button.click(
+            fn=_export_login_state,
+            inputs=None,
+            outputs=[export_login_file, login_file_feedback],
+        )
+        import_login_file.change(
+            fn=_import_login_file,
+            inputs=[import_login_file, goods_input, sku_dropdown, quantity],
+            outputs=[
+                account_html,
+                login_file_feedback,
+                contact_phone,
+                viewers_dropdown,
+                viewer_info,
+            ],
+        )
 
         load_button.click(
             fn=_load_product,
@@ -1344,26 +1516,33 @@ def ui_cmd(
             ],
             outputs=[export_file, export_feedback],
         )
+        import_config_outputs = [
+            goods_input,
+            quantity,
+            contact_phone,
+            start_time_input,
+            interval_input,
+            duration_input,
+            order_mode_input,
+            submit_at_start_input,
+            auto_payment_input,
+            order_note_input,
+            event_info,
+            sku_dropdown,
+            viewers_dropdown,
+            viewer_info,
+            import_feedback,
+            run_import_summary,
+        ]
         import_file.change(
             fn=_import_config,
             inputs=[import_file],
-            outputs=[
-                goods_input,
-                quantity,
-                contact_phone,
-                start_time_input,
-                interval_input,
-                duration_input,
-                order_mode_input,
-                submit_at_start_input,
-                auto_payment_input,
-                order_note_input,
-                event_info,
-                sku_dropdown,
-                viewers_dropdown,
-                viewer_info,
-                import_feedback,
-            ],
+            outputs=import_config_outputs,
+        )
+        run_import_file.change(
+            fn=_import_config,
+            inputs=[run_import_file],
+            outputs=import_config_outputs,
         )
 
         search_button.click(

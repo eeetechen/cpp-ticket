@@ -9,6 +9,7 @@ import sys
 import tempfile
 import uuid
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
@@ -193,10 +194,87 @@ def extract_login_state(
     return ticket.strip(), user_uuid.strip(), extra
 
 
+LOGIN_SCHEMA = "xiaomang-ticket/login"
+LOGIN_WARNING = (
+    "此文件包含可用于登录你小芒账号的 ticket/uuid，等同于账号密码："
+    "请勿分享、上传或提交到任何在线服务，用完建议删除。"
+)
+
+
+def build_login_export(credentials: Credentials) -> dict[str, Any]:
+    """Build an exportable login-state payload (ticket/uuid/cookies)."""
+
+    if not credentials.is_logged_in:
+        raise ValueError("当前未登录，无法导出登录态")
+    return {
+        "schema": LOGIN_SCHEMA,
+        "version": 1,
+        "exported_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "warning": LOGIN_WARNING,
+        "login": {
+            "ticket": credentials.ticket,
+            "uuid": credentials.uuid,
+            "phone": credentials.phone,
+            "area_code": credentials.area_code or "86",
+            "nickname": credentials.nickname,
+            "session_id": credentials.session_id,
+            "cookies": dict(credentials.cookies or {}),
+        },
+    }
+
+
+def dump_login_export(path: str | Path, payload: dict[str, Any]) -> Path:
+    """Write a login-state file with owner-only permissions on POSIX."""
+
+    target = Path(path)
+    _atomic_write_json(target, payload, private=True)
+    return target
+
+
+def load_login_export(path: str | Path) -> dict[str, Any]:
+    """Read and validate a login-state file; returns the ``login`` mapping."""
+
+    target = Path(path)
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise ValueError(f"无法读取登录态文件：{exc}") from exc
+    except ValueError as exc:
+        raise ValueError("登录态文件不是合法的 JSON") from exc
+    if not isinstance(data, dict):
+        raise ValueError("登录态文件不是 JSON 对象")
+    if data.get("schema") != LOGIN_SCHEMA:
+        raise ValueError("不是小芒抢票助手的登录态文件（schema 不匹配）")
+    login = data.get("login")
+    if not isinstance(login, dict):
+        raise ValueError("登录态文件缺少 login 字段")
+    ticket = str(login.get("ticket") or "").strip()
+    user_uuid = str(login.get("uuid") or "").strip()
+    if not ticket or not user_uuid:
+        raise ValueError("登录态文件缺少 ticket 或 uuid")
+    cookies = login.get("cookies")
+    return {
+        "ticket": ticket,
+        "uuid": user_uuid,
+        "phone": str(login.get("phone") or ""),
+        "area_code": str(login.get("area_code") or "86") or "86",
+        "nickname": str(login.get("nickname") or ""),
+        "session_id": str(login.get("session_id") or ""),
+        "cookies": {str(k): str(v) for k, v in cookies.items()}
+        if isinstance(cookies, dict)
+        else {},
+    }
+
+
 __all__ = [
     "CredentialStore",
     "DATA_DIR_ENV",
+    "LOGIN_SCHEMA",
+    "LOGIN_WARNING",
+    "build_login_export",
     "data_dir",
+    "dump_login_export",
     "extract_login_state",
+    "load_login_export",
     "parse_cookie_string",
 ]
