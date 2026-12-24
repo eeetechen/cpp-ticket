@@ -38,6 +38,7 @@ from .models import (
     RunConfig,
     RunResult,
     TicketType,
+    format_time_ms,
     parse_time_ms,
 )
 from .notify import TicketNotifier
@@ -49,25 +50,27 @@ LOG_THROTTLE_SECONDS = 2.0
 
 
 def now_text() -> str:
-    return datetime.now(CN_TZ).strftime("%H:%M:%S")
+    return datetime.now(CN_TZ).strftime("%H:%M:%S.%f")[:-3]
 
 
 def parse_start_time(value: str | None) -> float | None:
-    """Parse a Beijing-time datetime into epoch milliseconds."""
+    """Parse a Beijing-time datetime (optionally with milliseconds) into epoch ms."""
 
     text = str(value or "").strip()
     if not text:
         return None
     parsed = parse_time_ms(text)
     if parsed is None:
-        raise ValueError("开售时间格式不正确，请使用 2026-12-31 20:00:00")
+        raise ValueError(
+            "开售时间格式不正确，请使用 2026-12-24 20:00:00.000 或 2026-12-24 20:00:00"
+        )
     return float(parsed)
 
 
 def _format_epoch_ms(value: float | int | None) -> str:
     if not value:
         return ""
-    return datetime.fromtimestamp(float(value) / 1000, CN_TZ).strftime("%Y-%m-%d %H:%M:%S")
+    return format_time_ms(round(float(value)), include_ms=True)
 
 
 def _terminal_error(message: str) -> bool:
@@ -75,10 +78,20 @@ def _terminal_error(message: str) -> bool:
 
 
 @dataclass(slots=True)
+class TaskStatus:
+    ticket_type_id: int
+    ticket_name: str
+    state: str
+    result: RunResult | None = None
+
+
+@dataclass(slots=True)
 class RunnerSnapshot:
     state: str
     logs: str
     result: RunResult | None
+    results: tuple[RunResult, ...] = ()
+    tasks: tuple[TaskStatus, ...] = ()
 
 
 class TicketRunner:
@@ -103,6 +116,7 @@ class TicketRunner:
         self._rate_limit_streak = 0
         self._notifier = notifier
         self._poll_waiting = False
+        self._ticket_name = self.config.ticket_name or str(self.config.ticket_type_id)
 
     # ------------------------------------------------------------------
     def run(self) -> RunResult:
@@ -186,6 +200,8 @@ class TicketRunner:
             elapsed_seconds=time.monotonic() - started,
             attempts=self._attempts,
             uncertain=uncertain,
+            ticket_type_id=self.config.ticket_type_id,
+            ticket_name=self._ticket_name,
         )
         if self._notifier is not None:
             try:
@@ -229,6 +245,8 @@ class TicketRunner:
             raise CppApiError("所选票档已不存在，请重新加载票档")
         event_name = config.event_name or ticket_data.event.name or ticket_data.name
         ticket_name = ticket.name
+        if ticket_name:
+            self._ticket_name = ticket_name
         self._log(
             f"活动：{event_name or config.event_id}；票档：{ticket_name}；"
             f"单价 ¥{ticket.price_yuan}；数量 {config.count}"
@@ -494,13 +512,16 @@ class TicketRunner:
                 break
             if remaining > 1000:
                 if time.monotonic() - last_log >= 10:
-                    self._log(f"距开售还有 {remaining / 1000:.0f} 秒")
+                    self._log(f"距开售还有 {remaining / 1000:.1f} 秒")
                     last_log = time.monotonic()
-                wait = min(1.0, remaining / 1000)
+                wait = min(1.0, (remaining - 200) / 1000)
+            elif remaining > 50:
+                wait = min(0.05, (remaining - 20) / 1000)
+            elif remaining > 5:
+                wait = max(0.001, (remaining - 2) / 1000)
             else:
-                # Tight wait for the final second so the first request lands
-                # as close as possible to the on-sale timestamp.
-                wait = max(0.005, min(0.05, remaining / 1000))
+                # Sub-5ms busy wait avoids OS timer overshoot right at launch.
+                continue
             if self._stop.wait(wait):
                 return True
         return False
@@ -557,8 +578,13 @@ class TicketRunner:
                 target.write_text(receipt.pay_html, encoding="utf-8")
                 pay_html_path = str(target)
             if receipt.pay_payload or getattr(self.client, "protocol", "web") == "app":
-                stamp = receipt.order_id or int(time.time() * 1000)
-                target = self.store.pay_dir / f"app_order_{stamp}.json"
+                if receipt.order_id:
+                    filename = f"app_order_{receipt.order_id}.json"
+                else:
+                    filename = (
+                        f"app_order_{self.config.ticket_type_id}_{int(time.time() * 1000)}.json"
+                    )
+                target = self.store.pay_dir / filename
                 payload = {
                     "created_at": datetime.now(CN_TZ).isoformat(timespec="seconds"),
                     "protocol": "app-ios",
@@ -589,7 +615,7 @@ class TicketRunner:
 
 
 class RunManager:
-    """Thread-safe bridge between the runner and the Gradio polling loop."""
+    """Thread-safe bridge between one or more ticket runners and the Gradio UI."""
 
     def __init__(
         self,
@@ -603,6 +629,8 @@ class RunManager:
         self._state = "idle"
         self._logs: deque[str] = deque(maxlen=MAX_LOG_LINES)
         self._result: RunResult | None = None
+        self._results: list[RunResult] = []
+        self._tasks: list[TaskStatus] = []
         self._thread: threading.Thread | None = None
         self._stop_event = threading.Event()
 
@@ -618,23 +646,54 @@ class RunManager:
 
     def snapshot(self) -> RunnerSnapshot:
         with self._lock:
+            tasks = tuple(
+                TaskStatus(
+                    ticket_type_id=task.ticket_type_id,
+                    ticket_name=task.ticket_name,
+                    state=task.state,
+                    result=task.result,
+                )
+                for task in self._tasks
+            )
+            results = tuple(task.result for task in self._tasks if task.result is not None)
             return RunnerSnapshot(
                 state=self._state,
                 logs="\n".join(self._logs),
                 result=self._result,
+                results=results,
+                tasks=tasks,
             )
 
     def start(self, config: RunConfig, client: CppClient) -> None:
+        self.start_many([config], lambda: client)
+
+    def start_many(
+        self,
+        configs: list[RunConfig],
+        client_factory: Callable[[], CppClient],
+    ) -> None:
+        normalized = [cfg.normalized() for cfg in configs]
+        if not normalized:
+            raise ValueError("至少需要选择一个票档")
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
                 raise RuntimeError("当前已有抢票任务在运行")
             self._state = "running"
             self._logs.clear()
             self._result = None
+            self._results = []
+            self._tasks = [
+                TaskStatus(
+                    ticket_type_id=cfg.ticket_type_id,
+                    ticket_name=cfg.ticket_name or str(cfg.ticket_type_id),
+                    state="running",
+                )
+                for cfg in normalized
+            ]
             self._stop_event = threading.Event()
             self._thread = threading.Thread(
-                target=self._run,
-                args=(config.normalized(), client),
+                target=self._run_batch,
+                args=(normalized, client_factory),
                 name="cpp-ticket-runner",
                 daemon=True,
             )
@@ -649,18 +708,28 @@ class RunManager:
         self.log("收到停止请求；若下单请求已发出，将等待该请求返回")
         return True
 
-    def _run(self, config: RunConfig, client: CppClient) -> None:
+    def _run_one(
+        self,
+        index: int,
+        config: RunConfig,
+        client_factory: Callable[[], CppClient],
+        *,
+        prefixed: bool,
+    ) -> RunResult:
+        label = config.ticket_name or str(config.ticket_type_id)
+        log_fn = (lambda msg: self.log(f"[{label}] {msg}")) if prefixed else self.log
         notifier = None
         if self._notifier_factory:
             try:
-                notifier = self._notifier_factory(self.log)
+                notifier = self._notifier_factory(log_fn)
             except Exception as exc:
-                self.log(f"通知初始化失败（{type(exc).__name__}），继续运行且不影响下单")
+                log_fn(f"通知初始化失败（{type(exc).__name__}），继续运行且不影响下单")
+        client = client_factory()
         runner = TicketRunner(
             config,
             client,
             self.store,
-            log=self.log,
+            log=log_fn,
             stop_event=self._stop_event,
             notifier=notifier,
         )
@@ -670,21 +739,118 @@ class RunManager:
             close = getattr(client, "close", None)
             if callable(close):
                 close()
+        state = result.state or ("success" if result.success else "failed")
         with self._lock:
-            self._result = result
-            self._state = result.state or ("success" if result.success else "failed")
-        if result.success:
-            self.log("流程结束：下单成功，请尽快支付")
-        elif result.state == "stopped":
+            if index < len(self._tasks):
+                self._tasks[index].ticket_name = result.ticket_name or label
+                self._tasks[index].state = state
+                self._tasks[index].result = result
+        if state == "blocked":
+            self._stop_event.set()
+        if prefixed:
+            if result.success:
+                log_fn("下单成功，请尽快支付")
+            elif state == "stopped":
+                log_fn("已停止")
+            else:
+                log_fn(f"结束：{result.message}")
+        return result
+
+    def _run_batch(
+        self,
+        configs: list[RunConfig],
+        client_factory: Callable[[], CppClient],
+    ) -> None:
+        if len(configs) == 1:
+            results = [self._run_one(0, configs[0], client_factory, prefixed=False)]
+        else:
+            names = "、".join(cfg.ticket_name or str(cfg.ticket_type_id) for cfg in configs)
+            self.log(f"同时启动 {len(configs)} 个票档并发抢票：{names}")
+            results_map: dict[int, RunResult] = {}
+
+            def worker(idx: int, cfg: RunConfig) -> None:
+                results_map[idx] = self._run_one(idx, cfg, client_factory, prefixed=True)
+
+            threads = [
+                threading.Thread(
+                    target=worker,
+                    args=(idx, cfg),
+                    name=f"cpp-ticket-worker-{cfg.ticket_type_id}",
+                    daemon=True,
+                )
+                for idx, cfg in enumerate(configs)
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            results = [results_map[idx] for idx in range(len(configs)) if idx in results_map]
+
+        aggregate, agg_state = self._summarize_results(results)
+        with self._lock:
+            self._results = list(results)
+            self._result = aggregate
+            self._state = agg_state
+        if aggregate.success:
+            self.log(f"流程结束：{aggregate.message}")
+        elif agg_state == "stopped":
             self.log("流程结束：已停止")
         else:
-            self.log(f"流程结束：{result.message}")
+            self.log(f"流程结束：{aggregate.message}")
+
+    @staticmethod
+    def _summarize_results(results: list[RunResult]) -> tuple[RunResult, str]:
+        if len(results) == 1:
+            only = results[0]
+            state = only.state or ("success" if only.success else "failed")
+            return only, state
+
+        succeeded = [r for r in results if r.success]
+        uncertain = [r for r in results if r.state == "uncertain"]
+        blocked = [r for r in results if r.state == "blocked"]
+        stopped = [r for r in results if r.state == "stopped"]
+        total = len(results)
+
+        if len(succeeded) == total:
+            state = "success"
+            message = f"全部 {total} 个票档下单成功，请尽快在官方 App 完成支付"
+        elif succeeded:
+            state = "success"
+            names = "、".join(r.ticket_name or str(r.ticket_type_id) for r in succeeded)
+            other = total - len(succeeded)
+            message = (
+                f"已成功 {len(succeeded)}/{total} 个票档（{names}）；另有 {other} 个未成功，请核对"
+            )
+        elif uncertain:
+            state = "uncertain"
+            message = "有票档下单结果不确定，请立即到官方 App「待付款」核实，勿重复提交"
+        elif blocked:
+            state = "blocked"
+            message = blocked[0].message
+        elif len(stopped) == total:
+            state = "stopped"
+            message = "已停止"
+        else:
+            state = "failed"
+            message = "全部票档均未抢到，请查看日志"
+
+        aggregate = RunResult(
+            success=bool(succeeded),
+            state=state,
+            message=message,
+            order=succeeded[0].order if succeeded else None,
+            attempts=sum(r.attempts for r in results),
+            elapsed_seconds=max((r.elapsed_seconds for r in results), default=0.0),
+            uncertain=bool(uncertain),
+        )
+        return aggregate, state
 
 
 __all__ = [
     "CN_TZ",
     "RunManager",
     "RunnerSnapshot",
+    "TaskStatus",
     "TicketRunner",
     "now_text",
     "parse_start_time",

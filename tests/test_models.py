@@ -14,12 +14,19 @@ from cpp_ticket.models import (
 
 
 def test_parse_time_ms_supports_milliseconds_and_beijing_strings():
+    from cpp_ticket.models import format_time_ms
+
     assert parse_time_ms(1798020000000) == 1798020000000
     assert parse_time_ms("1798020000") == 1798020000000
     assert parse_time_ms("2026-12-23 18:00:00") == 1798020000000
+    assert parse_time_ms("2026-12-23 18:00:00.290") == 1798020000290
+    assert parse_time_ms("2026/12/23 18:00:00.050") == 1798020000050
     assert parse_time_ms("2026-12-23T10:00:00Z") == 1798020000000
     assert parse_time_ms("") is None
     assert parse_time_ms("not-a-time") is None
+    assert format_time_ms(1798020000000) == "2026-12-23 18:00:00"
+    assert format_time_ms(1798020000000, include_ms=True) == "2026-12-23 18:00:00.000"
+    assert format_time_ms(1798020000290) == "2026-12-23 18:00:00.290"
 
 
 def test_event_info_from_api():

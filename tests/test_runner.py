@@ -583,3 +583,91 @@ def test_rate_limit_backoff_resets_after_non_rate_limit_rejection(tmp_path):
     assert result.success is True
     # 2s, 4s (two rate limits), 0.25s (sold out resets streak), then 2s again (not 8s)
     assert stop.waits == [2.0, 4.0, 0.25, 2.0]
+
+
+def test_parse_start_time_supports_milliseconds():
+    assert parse_start_time("2026-12-23 18:00:00.850") == 1798020000850.0
+
+
+def test_run_manager_start_many_buys_two_days_concurrently(tmp_path):
+    created_clients: list[FakeClient] = []
+
+    class TrackingClient(FakeClient):
+        def __init__(self, *, tickets, receipt=None, side_effects=None):
+            super().__init__(tickets=tickets, receipt=receipt, purchase_side_effects=side_effects)
+            self.closed = False
+            created_clients.append(self)
+
+        def close(self):
+            self.closed = True
+
+    day1 = make_ticket(id=6525, ticketName="DAY1 普通票", square="DAY1")
+    day2 = make_ticket(id=6526, ticketName="DAY2 普通票", square="DAY2")
+    receipts = iter(
+        [
+            OrderReceipt(channel="alipay", order_id=2001, pay_payload="pay-day1"),
+            OrderReceipt(channel="alipay", order_id=2002, pay_payload="pay-day2"),
+        ]
+    )
+
+    def make_client():
+        client = TrackingClient(tickets=[day1, day2], receipt=next(receipts))
+        client.protocol = "app"
+        return client
+
+    manager = RunManager(CredentialStore(tmp_path))
+    configs = [
+        run_config(ticket_type_id=6525, ticket_name="DAY1 普通票", payment_channel="alipay"),
+        run_config(ticket_type_id=6526, ticket_name="DAY2 普通票", payment_channel="alipay"),
+    ]
+    manager.start_many(configs, make_client)
+    deadline = time.monotonic() + 3
+    while manager.is_running and time.monotonic() < deadline:
+        time.sleep(0.02)
+
+    snapshot = manager.snapshot()
+    assert snapshot.state == "success"
+    assert snapshot.result is not None and snapshot.result.success is True
+    assert "全部 2 个票档下单成功" in snapshot.result.message
+    assert len(snapshot.results) == 2
+    assert {r.ticket_type_id for r in snapshot.results} == {6525, 6526}
+    assert {r.order_id for r in snapshot.results} == {2001, 2002}
+    assert len(created_clients) == 2
+    assert all(c.closed for c in created_clients)
+    assert "[DAY1 普通票]" in snapshot.logs
+    assert "[DAY2 普通票]" in snapshot.logs
+
+
+def test_run_manager_start_many_partial_success_preserves_both_outcomes(tmp_path):
+    day1 = make_ticket(id=6525, ticketName="DAY1 普通票", square="DAY1")
+    day2 = make_ticket(id=6526, ticketName="DAY2 普通票", square="DAY2")
+    effects = iter(
+        [
+            [OrderReceipt(channel="alipay", order_id=3001, pay_payload="pay-day1")],
+            [CppNetworkError("读取超时", uncertain=True)],
+        ]
+    )
+
+    def make_client():
+        client = FakeClient(tickets=[day1, day2], purchase_side_effects=next(effects))
+        client.protocol = "app"
+        return client
+
+    manager = RunManager(CredentialStore(tmp_path))
+    configs = [
+        run_config(ticket_type_id=6525, ticket_name="DAY1 普通票", payment_channel="alipay"),
+        run_config(ticket_type_id=6526, ticket_name="DAY2 普通票", payment_channel="alipay"),
+    ]
+    manager.start_many(configs, make_client)
+    deadline = time.monotonic() + 3
+    while manager.is_running and time.monotonic() < deadline:
+        time.sleep(0.02)
+
+    snapshot = manager.snapshot()
+    assert snapshot.state == "success"
+    assert snapshot.result is not None and snapshot.result.success is True
+    assert snapshot.result.uncertain is True
+    assert "已成功 1/2 个票档" in snapshot.result.message
+    by_id = {r.ticket_type_id: r for r in snapshot.results}
+    assert by_id[6525].success is True
+    assert by_id[6526].state == "uncertain"

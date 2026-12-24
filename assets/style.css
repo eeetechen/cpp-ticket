@@ -35,10 +35,35 @@
     --cpp-shadow: 0 1px 3px rgba(17, 24, 39, 0.05), 0 8px 24px rgba(17, 24, 39, 0.04);
 }
 
-/* 1) 强制浅色渲染 */
+/* 1) 强制浅色渲染（覆盖 Gradio 根页面在系统深色模式下的 #0f0f11 背景） */
+:root {
+    --bg: var(--cpp-page) !important;
+    --bg-dark: var(--cpp-page) !important;
+    --col: var(--cpp-ink) !important;
+    --col-dark: var(--cpp-ink) !important;
+}
+
 html,
-body {
+body,
+gradio-app {
     color-scheme: light !important;
+    background: var(--cpp-page) !important;
+    background-color: var(--cpp-page) !important;
+    color: var(--cpp-ink) !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+    min-height: 100vh !important;
+}
+
+@media (prefers-color-scheme: dark) {
+    html,
+    body,
+    gradio-app {
+        background: var(--cpp-page) !important;
+        background-color: var(--cpp-page) !important;
+        color: var(--cpp-ink) !important;
+    }
 }
 
 /* 2) 钉住 Gradio 6 主题变量 */
@@ -125,6 +150,7 @@ body.dark .gradio-container {
 
 body,
 body > .gradio-container,
+gradio-app > .gradio-container,
 .gradio-container {
     background: var(--cpp-page) !important;
     color: var(--cpp-ink) !important;
@@ -133,9 +159,29 @@ body > .gradio-container,
 }
 
 body > .gradio-container,
+gradio-app > .gradio-container,
 .gradio-container {
-    max-width: 1240px !important;
-    padding: 16px 20px 36px !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    min-height: 100vh !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    box-sizing: border-box !important;
+}
+
+.gradio-container > .main {
+    width: 100% !important;
+    background: transparent !important;
+}
+
+.gradio-container .app,
+.gradio-container .app.fillable {
+    width: 100% !important;
+    max-width: 1360px !important;
+    margin: 0 auto !important;
+    padding: 16px 24px 36px !important;
+    box-sizing: border-box !important;
+    background: transparent !important;
 }
 
 /* 3) 输入框、占位符与聚焦态 */
@@ -460,6 +506,29 @@ button[role="tab"][aria-selected="true"] {
     grid-column: 1 / -1;
 }
 
+.cpp-ticket-note--multi {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.cpp-ticket-note__item {
+    padding-bottom: 6px;
+    border-bottom: 1px dashed var(--cpp-line);
+}
+
+.cpp-ticket-note__item:last-child {
+    padding-bottom: 0;
+    border-bottom: 0;
+}
+
+.cpp-summary-card__list {
+    margin: 4px 0 6px !important;
+    padding-left: 18px !important;
+    color: var(--cpp-ink-soft);
+    font-size: 12.5px;
+}
+
 .cpp-summary-card {
     padding: 12px 14px;
     border: 1px solid var(--cpp-accent-border);
@@ -584,8 +653,8 @@ button[role="tab"][aria-selected="true"] {
 /* 10) 运行状态、结果与终端日志 */
 .cpp-run-status {
     display: flex;
-    align-items: center;
-    gap: 10px;
+    flex-direction: column;
+    gap: 8px;
     padding: 12px 14px !important;
     border: 1px solid var(--cpp-line) !important;
     border-radius: 12px !important;
@@ -593,6 +662,66 @@ button[role="tab"][aria-selected="true"] {
     color: var(--cpp-ink) !important;
     font-size: 13.5px;
     line-height: 1.55;
+}
+
+.cpp-run-status__line {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.cpp-task-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.cpp-task-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    border: 1px solid var(--cpp-line);
+    background: #ffffff;
+    color: var(--cpp-ink-soft);
+}
+
+.cpp-task-chip--run {
+    background: #fffbeb;
+    border-color: var(--cpp-amber-border);
+    color: var(--cpp-amber-ink);
+}
+
+.cpp-task-chip--ok {
+    background: var(--cpp-green-soft);
+    border-color: var(--cpp-green-border);
+    color: var(--cpp-green-ink);
+}
+
+.cpp-task-chip--warn {
+    background: #fff7ed;
+    border-color: #fed7aa;
+    color: #9a3412;
+}
+
+.cpp-task-chip--err {
+    background: var(--cpp-red-soft);
+    border-color: var(--cpp-red-border);
+    color: var(--cpp-red-ink);
+}
+
+.cpp-task-chip--off {
+    background: #f3f4f6;
+    border-color: #e5e7eb;
+    color: #4b5563;
+}
+
+.cpp-result-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
 }
 
 .cpp-run-status--running {
@@ -696,7 +825,386 @@ button[role="tab"][aria-selected="true"] {
     text-align: center;
 }
 
-/* 12) 深色模式兜底（精确限定普通面板，避免覆盖状态语义色） */
+/* 12) 票档分配与拖拽购票人看板 */
+.cpp-board-root {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    color: var(--cpp-ink);
+    font-size: 13px;
+}
+
+.cpp-pool {
+    padding: 12px 14px;
+    border: 1px solid var(--cpp-line);
+    border-radius: 12px;
+    background: #fcfbf8;
+}
+
+.cpp-pool__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 8px;
+}
+
+.cpp-pool__title {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--cpp-ink);
+}
+
+.cpp-pool__hint {
+    font-size: 12px;
+    color: var(--cpp-muted);
+}
+
+.cpp-pool__list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.cpp-pool__empty {
+    font-size: 12.5px;
+    color: var(--cpp-muted);
+    padding: 4px 0;
+}
+
+.cpp-purchaser-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 11px;
+    border-radius: 999px;
+    border: 1px solid var(--cpp-accent-border);
+    background: #ffffff;
+    color: var(--cpp-ink);
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: grab;
+    user-select: none;
+    transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease, transform 0.12s ease;
+}
+
+.cpp-purchaser-chip:hover {
+    border-color: var(--cpp-accent);
+    background: var(--cpp-accent-soft);
+}
+
+.cpp-purchaser-chip:active {
+    cursor: grabbing;
+}
+
+.cpp-purchaser-chip.is-selected {
+    border-color: var(--cpp-accent-strong);
+    background: var(--cpp-accent-soft);
+    box-shadow: 0 0 0 2px rgba(154, 91, 19, 0.22);
+    color: var(--cpp-accent-strong);
+}
+
+.cpp-purchaser-chip.is-dragging {
+    opacity: 0.55;
+}
+
+.cpp-chip-grip {
+    color: var(--cpp-muted);
+    font-size: 12px;
+    letter-spacing: -1px;
+}
+
+.cpp-ticket-boxes {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.cpp-ticket-boxes__empty {
+    padding: 18px 14px;
+    border: 1px dashed #d6d0c4;
+    border-radius: 12px;
+    background: #fcfbf8;
+    color: var(--cpp-muted);
+    font-size: 13px;
+    text-align: center;
+}
+
+.cpp-ticket-box {
+    display: grid;
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, 1.15fr);
+    gap: 12px;
+    padding: 12px 14px;
+    border: 1px solid var(--cpp-line);
+    border-radius: 13px;
+    background: #ffffff;
+    box-shadow: 0 1px 2px rgba(17, 24, 39, 0.04);
+}
+
+.cpp-ticket-box--ready {
+    border-color: var(--cpp-green-border);
+}
+
+.cpp-ticket-box--warn {
+    border-color: var(--cpp-amber-border);
+}
+
+.cpp-ticket-box__left {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+}
+
+.cpp-ticket-box__title-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.cpp-ticket-box__name {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--cpp-ink);
+    word-break: break-word;
+}
+
+.cpp-ticket-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    background: #f0ebe2;
+    color: var(--cpp-ink-soft);
+}
+
+.cpp-ticket-tag--realname {
+    background: var(--cpp-accent-soft);
+    color: var(--cpp-accent-strong);
+    border: 1px solid var(--cpp-accent-border);
+}
+
+.cpp-ticket-tag--free {
+    background: var(--cpp-green-soft);
+    color: var(--cpp-green-ink);
+    border: 1px solid var(--cpp-green-border);
+}
+
+.cpp-ticket-box__meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    font-size: 12px;
+    color: var(--cpp-ink-soft);
+    line-height: 1.5;
+}
+
+.cpp-ticket-box__price {
+    font-weight: 700;
+    color: var(--cpp-accent-strong);
+}
+
+.cpp-ticket-box__controls {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 2px;
+    padding-top: 6px;
+    border-top: 1px solid var(--cpp-line-soft);
+}
+
+.cpp-qty-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12.5px;
+    color: var(--cpp-ink-soft);
+}
+
+.cpp-qty-stepper {
+    display: inline-flex;
+    align-items: center;
+    border: 1px solid #d6d0c4;
+    border-radius: 8px;
+    background: #ffffff;
+    overflow: hidden;
+}
+
+.cpp-qty-btn {
+    width: 26px;
+    height: 26px;
+    border: none;
+    background: #faf9f6;
+    color: var(--cpp-ink);
+    font-size: 14px;
+    font-weight: 700;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+}
+
+.cpp-qty-btn:hover:not(:disabled) {
+    background: var(--cpp-accent-soft);
+    color: var(--cpp-accent-strong);
+}
+
+.cpp-qty-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+}
+
+.cpp-qty-val {
+    min-width: 28px;
+    text-align: center;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--cpp-ink);
+}
+
+.cpp-ticket-box__status {
+    font-size: 11.5px;
+    font-weight: 600;
+}
+
+.cpp-ticket-box__status--ok {
+    color: var(--cpp-green-ink);
+}
+
+.cpp-ticket-box__status--warn {
+    color: var(--cpp-amber-ink);
+}
+
+.cpp-drop-zone {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-height: 92px;
+    padding: 10px 11px;
+    border: 1.5px dashed #d6d0c4;
+    border-radius: 11px;
+    background: #fcfbf8;
+    transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.cpp-drop-zone.is-dragover {
+    border-color: var(--cpp-accent) !important;
+    background: var(--cpp-accent-soft) !important;
+    box-shadow: 0 0 0 3px rgba(154, 91, 19, 0.16);
+}
+
+.cpp-drop-zone.is-clickable {
+    cursor: pointer;
+    border-color: var(--cpp-accent-border);
+}
+
+.cpp-drop-zone__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--cpp-muted);
+}
+
+.cpp-drop-zone__actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.cpp-zone-link {
+    border: none;
+    background: transparent;
+    color: var(--cpp-accent-strong);
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    padding: 1px 4px;
+    border-radius: 4px;
+}
+
+.cpp-zone-link:hover {
+    background: var(--cpp-accent-soft);
+}
+
+.cpp-drop-zone__items {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    flex: 1;
+}
+
+.cpp-drop-zone__placeholder {
+    width: 100%;
+    text-align: center;
+    font-size: 12px;
+    color: var(--cpp-muted);
+    padding: 10px 4px;
+    pointer-events: none;
+}
+
+.cpp-assigned-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 8px 4px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--cpp-green-border);
+    background: var(--cpp-green-soft);
+    color: var(--cpp-green-ink);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: grab;
+    user-select: none;
+}
+
+.cpp-assigned-chip__idx {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 17px;
+    height: 17px;
+    border-radius: 999px;
+    background: #047857;
+    color: #ffffff;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.cpp-assigned-chip__remove {
+    border: none;
+    background: transparent;
+    color: var(--cpp-green-ink);
+    font-size: 14px;
+    line-height: 1;
+    cursor: pointer;
+    padding: 0 2px;
+    border-radius: 999px;
+}
+
+.cpp-assigned-chip__remove:hover {
+    background: rgba(6, 95, 70, 0.14);
+}
+
+.cpp-board-toast {
+    font-size: 12px;
+    color: var(--cpp-amber-ink);
+    background: var(--cpp-amber-soft);
+    border: 1px solid var(--cpp-amber-border);
+    border-radius: 8px;
+    padding: 6px 10px;
+}
+
+/* 13) 深色模式兜底（精确限定普通面板，避免覆盖状态语义色） */
 .dark .cpp-panel {
     background: var(--cpp-panel) !important;
     border-color: var(--cpp-line) !important;
@@ -705,8 +1213,18 @@ button[role="tab"][aria-selected="true"] {
 
 .dark .cpp-event-card,
 .dark .cpp-ticket-note,
-.dark .cpp-notify-summary {
+.dark .cpp-notify-summary,
+.dark .cpp-pool,
+.dark .cpp-drop-zone,
+.dark .cpp-ticket-boxes__empty {
     background: #fcfbf8 !important;
+    color: var(--cpp-ink) !important;
+}
+
+.dark .cpp-ticket-box,
+.dark .cpp-purchaser-chip,
+.dark .cpp-qty-stepper {
+    background: #ffffff !important;
     color: var(--cpp-ink) !important;
 }
 
@@ -719,8 +1237,8 @@ button[role="tab"][aria-selected="true"] {
 }
 
 @media (max-width: 820px) {
-    body > .gradio-container,
-    .gradio-container {
+    .gradio-container .app,
+    .gradio-container .app.fillable {
         padding: 10px 10px 28px !important;
     }
 
@@ -744,6 +1262,10 @@ button[role="tab"][aria-selected="true"] {
     }
 
     .cpp-ticket-note {
+        grid-template-columns: 1fr;
+    }
+
+    .cpp-ticket-box {
         grid-template-columns: 1fr;
     }
 }

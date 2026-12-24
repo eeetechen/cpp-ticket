@@ -115,30 +115,34 @@ def parse_time_ms(value: Any) -> int | None:
         except (TypeError, ValueError):
             return None
 
-    iso = text.replace("Z", "+00:00")
+    iso = text.replace("Z", "+00:00").replace("/", "-")
     if re.match(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}", iso):
-        candidate = iso.replace("/", "-")
         try:
-            parsed = datetime.fromisoformat(candidate)
+            parsed = datetime.fromisoformat(iso)
         except ValueError:
             parsed = None
         if parsed is not None:
             if parsed.tzinfo is None:
                 parsed = parsed.replace(tzinfo=CN_TZ)
-            return int(parsed.timestamp() * 1000)
+            return round(parsed.timestamp() * 1000)
     for fmt in _TIME_FORMATS:
         try:
             parsed = datetime.strptime(text, fmt)
         except ValueError:
             continue
-        return int(parsed.replace(tzinfo=CN_TZ).timestamp() * 1000)
+        return round(parsed.replace(tzinfo=CN_TZ).timestamp() * 1000)
     return None
 
 
-def format_time_ms(value: int | None) -> str:
+def format_time_ms(value: int | None, *, include_ms: bool = False) -> str:
     if not value:
         return ""
-    return datetime.fromtimestamp(value / 1000, CN_TZ).strftime("%Y-%m-%d %H:%M:%S")
+    total_ms = int(value)
+    seconds, ms = divmod(total_ms, 1000)
+    base = datetime.fromtimestamp(seconds, CN_TZ).strftime("%Y-%m-%d %H:%M:%S")
+    if include_ms or ms:
+        return f"{base}.{ms:03d}"
+    return base
 
 
 def _image_url(value: Any, *, fallback: str = "") -> str:
@@ -527,6 +531,8 @@ class RunResult:
     elapsed_seconds: float = 0.0
     attempts: int = 0
     uncertain: bool = False
+    ticket_type_id: int = 0
+    ticket_name: str = ""
 
     @property
     def order_id(self) -> int:
