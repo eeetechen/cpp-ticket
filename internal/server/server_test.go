@@ -1,13 +1,17 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/eeetechen/cpp-ticket/internal/models"
 	"github.com/eeetechen/cpp-ticket/internal/store"
@@ -63,5 +67,50 @@ func TestServerBootstrapNotificationsAndNoHarRoute(t *testing.T) {
 	loaded := st.LoadNotificationConfig()
 	if loaded.NtfyURL != "https://ntfy.sh/my-topic" || loaded.LocalEnabled {
 		t.Fatalf("unexpected saved notify config: %+v", loaded)
+	}
+}
+
+func TestServeGracefulShutdownWithActiveSSE(t *testing.T) {
+	st := store.New(t.TempDir())
+	staticFS := fstest.MapFS{
+		"index.html": {Data: []byte("<!doctype html><html><body>OK</body></html>")},
+	}
+	srv := New(st, staticFS)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	addr := ln.Addr().String()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	doneCh := make(chan error, 1)
+	go func() {
+		doneCh <- Serve(ctx, ln, srv.Handler())
+	}()
+
+	// Open an active SSE stream (mimics an open browser tab).
+	resp, err := http.Get("http://" + addr + "/api/run/stream")
+	if err != nil {
+		t.Fatalf("connect SSE: %v", err)
+	}
+	defer resp.Body.Close()
+
+	reader := bufio.NewReader(resp.Body)
+	line, err := reader.ReadString('\n')
+	if err != nil || !strings.HasPrefix(line, "data: ") {
+		t.Fatalf("expected initial SSE data frame, got %q err=%v", line, err)
+	}
+
+	// Simulate Ctrl+C while the SSE client is still connected.
+	cancel()
+
+	select {
+	case err := <-doneCh:
+		if err != nil {
+			t.Fatalf("expected nil error on shutdown with active SSE, got %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("server did not shut down promptly with active SSE connection")
 	}
 }

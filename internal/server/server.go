@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"net/http"
 	"path"
 	"strings"
@@ -886,14 +887,26 @@ func (s *Server) handleRunStream(w http.ResponseWriter, r *http.Request) {
 
 // ListenAndServe starts the HTTP server with graceful context cancellation.
 func ListenAndServe(ctx context.Context, addr string, handler http.Handler) error {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	return Serve(ctx, ln, handler)
+}
+
+// Serve serves HTTP requests on an existing listener and exits cleanly when ctx is cancelled,
+// immediately cancelling active SSE streams via BaseContext.
+func Serve(ctx context.Context, ln net.Listener, handler http.Handler) error {
 	httpSrv := &http.Server{
-		Addr:              addr,
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
+		BaseContext: func(net.Listener) context.Context {
+			return ctx
+		},
 	}
 	errCh := make(chan error, 1)
 	go func() {
-		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
 		close(errCh)
@@ -901,9 +914,16 @@ func ListenAndServe(ctx context.Context, addr string, handler http.Handler) erro
 
 	select {
 	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		return httpSrv.Shutdown(shutdownCtx)
+		if err := httpSrv.Shutdown(shutdownCtx); err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				_ = httpSrv.Close()
+				return nil
+			}
+			return err
+		}
+		return nil
 	case err := <-errCh:
 		return err
 	}

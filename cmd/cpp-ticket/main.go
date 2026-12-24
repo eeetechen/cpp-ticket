@@ -45,7 +45,6 @@ func main() {
 	if err != nil {
 		log.Fatalf("无法监听 %s（可能已有旧进程占用该端口，请先关闭旧进程或使用 --port 指定其他端口）：%v", addr, err)
 	}
-	_ = ln.Close()
 
 	urlStr := fmt.Sprintf("http://%s", addr)
 	log.Printf("%s v%s（Go + Vue 单文件版）已启动：%s", protocol.AppName, protocol.AppVersion, urlStr)
@@ -61,7 +60,12 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if err := server.ListenAndServe(ctx, addr, srv.Handler()); err != nil {
+	go func() {
+		<-ctx.Done()
+		srv.Runner.Stop()
+	}()
+
+	if err := server.Serve(ctx, ln, srv.Handler()); err != nil {
 		log.Fatalf("服务异常退出：%v", err)
 	}
 	log.Printf("服务已安全退出")
