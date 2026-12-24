@@ -4,7 +4,7 @@ import "time"
 
 const (
 	AppName    = "CPP抢票助手"
-	AppVersion = "2.0.0-go"
+	AppVersion = "1.0.0"
 
 	// Native iOS App protocol headers (iOS App 3.27.8)
 	NativeAppVersion    = "3.27.8"

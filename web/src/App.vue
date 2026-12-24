@@ -16,7 +16,7 @@ type TabId = 'account' | 'workbench' | 'guide'
 
 const activeTab = ref<TabId>('account')
 const appName = ref('CPP抢票助手')
-const version = ref('2.0.0-go')
+const version = ref('1.0.0')
 const dataDir = ref('')
 const loginUrl = ref('https://cp.allcpp.cn/#/login/main')
 const userTicketsUrl = ref('https://cp.allcpp.cn/#/user/tickets')
