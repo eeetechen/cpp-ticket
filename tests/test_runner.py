@@ -525,3 +525,61 @@ def test_run_manager_notifier_init_failure_does_not_block_ticket_success(tmp_pat
     assert snapshot.result is not None and snapshot.result.success is True
     assert "通知初始化失败（RuntimeError）" in snapshot.logs
     assert "secret-token" not in snapshot.logs
+
+
+def test_run_manager_closes_client_after_run_and_stop_is_noop_when_idle(tmp_path):
+    class ClosingClient(FakeClient):
+        def __init__(self):
+            super().__init__()
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    manager = RunManager(CredentialStore(tmp_path))
+    assert manager.stop() is False
+    assert manager.snapshot().logs == ""
+
+    client = ClosingClient()
+    manager.start(run_config(), client)
+    deadline = time.monotonic() + 3
+    while manager.is_running and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert client.closed is True
+
+
+def test_rate_limit_backoff_resets_after_non_rate_limit_rejection(tmp_path):
+    from cpp_ticket.exceptions import CppRateLimitError
+
+    class RecordingStop:
+        def __init__(self):
+            self.waits = []
+
+        def is_set(self):
+            return False
+
+        def wait(self, seconds):
+            self.waits.append(seconds)
+            return False
+
+    client = FakeClient(
+        purchase_side_effects=[
+            CppRateLimitError("通道拥挤"),
+            CppRateLimitError("通道拥挤"),
+            CppSoldOutError("库存不足"),
+            CppRateLimitError("通道拥挤"),
+            OrderReceipt(channel="wechat", order_id=1008, order_code="weixin://pay"),
+        ]
+    )
+    stop = RecordingStop()
+    runner = TicketRunner(
+        run_config(interval_ms=250),
+        client,
+        CredentialStore(tmp_path),
+        log=lambda _line: None,
+        stop_event=stop,
+    )
+    result = runner.run()
+    assert result.success is True
+    # 2s, 4s (two rate limits), 0.25s (sold out resets streak), then 2s again (not 8s)
+    assert stop.waits == [2.0, 4.0, 0.25, 2.0]

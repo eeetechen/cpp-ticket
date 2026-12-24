@@ -42,6 +42,17 @@ def _client(store: CredentialStore) -> AppCppClient:
     return AppCppClient(store.load(), profile=store.load_app_profile())
 
 
+def _close_quietly(client: Any) -> None:
+    close = getattr(client, "close", None)
+    if callable(close):
+        close()
+
+
+_LOGIN_HINT = (
+    "尚未登录 App 会话。请运行 `./cpp-app login`、`./cpp-ui` 或 `./cpp-app import-har <抓包.har>`。"
+)
+
+
 def _print_error(message: str) -> None:
     print(f"错误：{message}", file=sys.stderr)
 
@@ -49,7 +60,7 @@ def _print_error(message: str) -> None:
 def _verify_status(store: CredentialStore) -> int:
     credentials = store.load()
     if not credentials.is_logged_in:
-        _print_error("尚未导入 App 登录态。请先运行 `./cpp-app import-har <抓包.har>`。")
+        _print_error(_LOGIN_HINT)
         return 1
     client = _client(store)
     try:
@@ -57,6 +68,8 @@ def _verify_status(store: CredentialStore) -> int:
     except CppError as exc:
         _print_error(f"登录态校验失败：{exc}")
         return 1
+    finally:
+        _close_quietly(client)
     store.save(credentials)
     profile = client.profile
     print(
@@ -167,13 +180,16 @@ def cmd_tickets(args: argparse.Namespace) -> int:
     store = _store()
     credentials = store.load()
     if not credentials.is_logged_in:
-        _print_error("尚未导入 App 登录态。请先运行 `./cpp-app import-har <抓包.har>`。")
+        _print_error(_LOGIN_HINT)
         return 1
+    client = _client(store)
     try:
-        event_name, tickets = _load_ticket_data(_client(store), int(args.event))
+        event_name, tickets = _load_ticket_data(client, int(args.event))
     except CppError as exc:
         _print_error(f"读取票档失败：{exc}")
         return 1
+    finally:
+        _close_quietly(client)
     _print_tickets(event_name, tickets)
     return 0
 
@@ -183,13 +199,16 @@ def cmd_purchasers(args: argparse.Namespace) -> int:
     store = _store()
     credentials = store.load()
     if not credentials.is_logged_in:
-        _print_error("尚未导入 App 登录态。请先运行 `./cpp-app import-har <抓包.har>`。")
+        _print_error(_LOGIN_HINT)
         return 1
+    client = _client(store)
     try:
-        purchasers = _client(store).get_purchasers()
+        purchasers = client.get_purchasers()
     except CppError as exc:
         _print_error(f"读取购票人失败：{exc}")
         return 1
+    finally:
+        _close_quietly(client)
     if not purchasers:
         print("账号下没有常用购票人；请先在官方 App 的「购票人管理」添加实名信息。")
     else:
@@ -492,6 +511,15 @@ def cmd_prepare(args: argparse.Namespace) -> int:
     store = _store()
     client = _client(store)
     try:
+        return _cmd_prepare_with_client(store, client, args)
+    finally:
+        _close_quietly(client)
+
+
+def _cmd_prepare_with_client(
+    store: CredentialStore, client: AppCppClient, args: argparse.Namespace
+) -> int:
+    try:
         client.sync_user()
         event_name, tickets = _load_ticket_data(client, int(args.event))
     except CppError as exc:
@@ -712,6 +740,8 @@ def _preflight(store: CredentialStore, config: RunConfig) -> tuple[bool, list[st
                 problems.append(str(exc))
     except CppError as exc:
         problems.append(f"读取账号或活动接口失败：{exc}")
+    finally:
+        _close_quietly(client)
     return not problems, info, problems
 
 
@@ -779,7 +809,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         return 0
     credentials = store.load()
     if not credentials.is_logged_in:
-        _print_error("尚未导入 App 登录态。请先运行 `./cpp-app import-har <抓包.har>`。")
+        _print_error(_LOGIN_HINT)
         return 1
     stop_event = threading.Event()
     client = _client(store)

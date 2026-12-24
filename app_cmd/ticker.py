@@ -1,4 +1,4 @@
-"""Gradio desktop UI for the CPP ticket helper."""
+"""Gradio desktop UI for the CPP ticket helper (native iOS App mode)."""
 
 from __future__ import annotations
 
@@ -8,8 +8,6 @@ import json
 import re
 import threading
 import time
-import webbrowser
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -25,19 +23,22 @@ import loguru
 from app_version import get_app_version
 from cpp_ticket.app_auth import AppAuthClient
 from cpp_ticket.app_client import AppCppClient
-from cpp_ticket.client import CppClient
 from cpp_ticket.constants import (
     APP_NAME,
     DEFAULT_DURATION_MINUTES,
     DEFAULT_INTERVAL_MS,
+    DEFAULT_WARMUP_SECONDS,
     LOGIN_URL,
     MAX_DURATION_MINUTES,
+    MAX_INTERVAL_MS,
+    MAX_WARMUP_SECONDS,
+    MIN_INTERVAL_MS,
     PAY_CHANNELS,
     USER_TICKETS_URL,
 )
 from cpp_ticket.exceptions import CppError
+from cpp_ticket.har_import import HarImportError, import_har_auth
 from cpp_ticket.models import (
-    CN_TZ,
     Credentials,
     EventInfo,
     RunConfig,
@@ -45,17 +46,14 @@ from cpp_ticket.models import (
     format_time_ms,
     mask_phone,
 )
-from cpp_ticket.notify import TicketNotifier
-from cpp_ticket.parsing import parse_event_id
-from cpp_ticket.portable import build_config, dump_config, load_config
-from cpp_ticket.runner import RunManager, RunResult, parse_start_time
-from cpp_ticket.store import (
-    CredentialStore,
-    build_login_export,
-    dump_login_export,
-    extract_login_state,
-    load_login_export,
+from cpp_ticket.notify import (
+    NOTIFY_EVENTS,
+    NotificationConfig,
+    TicketNotifier,
 )
+from cpp_ticket.parsing import parse_event_id
+from cpp_ticket.runner import RunManager, RunnerSnapshot, RunResult, parse_start_time
+from cpp_ticket.store import CredentialStore, extract_login_state
 from util.paths import resource_path
 
 STORE = CredentialStore()
@@ -66,6 +64,14 @@ RUNNER = RunManager(
 _APP_LOGIN_LOCK = threading.Lock()
 _PENDING_APP_LOGIN: AppAuthClient | None = None
 _PENDING_APP_PHONE = ""
+
+_NOTIFY_EVENT_CHOICES = [
+    ("下单成功", "success"),
+    ("结果不确定", "uncertain"),
+    ("需人工处理（校验/答题）", "blocked"),
+    ("运行失败/超时", "failed"),
+    ("手动停止", "stopped"),
+]
 
 
 # ---------------------------------------------------------------------------
@@ -81,7 +87,7 @@ def _data_uri(path: Path) -> str:
     return "data:image/png;base64," + base64.b64encode(path.read_bytes()).decode("ascii")
 
 
-def _plain_text(value: str, *, limit: int = 360) -> str:
+def _plain_text(value: str, *, limit: int = 180) -> str:
     text = re.sub(r"(?is)<(script|style).*?</\1>", " ", str(value or ""))
     text = re.sub(r"(?s)<[^>]+>", " ", text)
     text = html.unescape(text)
@@ -103,57 +109,88 @@ def _mask_account(account: str) -> str:
     return text[:2] + "***" if len(text) > 2 else "***"
 
 
-def _account_html() -> str:
-    credentials = STORE.load()
-    if not credentials.is_logged_in:
+def _safe_int(value: Any, default: int, *, minimum: int, maximum: int) -> int:
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        parsed = default
+    return max(minimum, min(maximum, parsed))
+
+
+def _close_quietly(client: Any) -> None:
+    close = getattr(client, "close", None)
+    if callable(close):
+        close()
+
+
+def _header_html(credentials: Credentials | None = None) -> str:
+    creds = credentials if credentials is not None else STORE.load()
+    icon_data = _data_uri(resource_path("assets", "icon.png"))
+    version = get_app_version()
+    if not creds.is_logged_in:
+        status_cls = "cpp-header__status--off"
+        dot_cls = "cpp-dot--off"
+        status_text = "未登录 · 请前往「账号与通知」登录"
+    elif creds.account_status == 2:
+        status_cls = "cpp-header__status--warn"
+        dot_cls = "cpp-dot--warn"
+        name = _e(creds.nickname or _mask_account(creds.account) or "CPP 账号")
+        status_text = f"{name} · 尚未完成答题"
+    else:
+        status_cls = "cpp-header__status--ok"
+        dot_cls = "cpp-dot--ok"
+        name = _e(creds.nickname or _mask_account(creds.account) or "CPP 账号")
+        status_text = f"已登录 · {name}"
+
+    icon_tag = (
+        f'<img class="cpp-header__icon" src="{icon_data}" alt="CPP抢票助手">' if icon_data else ""
+    )
+    return (
+        '<header class="cpp-header">'
+        '<div class="cpp-header__brand">'
+        f"{icon_tag}"
+        "<div>"
+        '<div class="cpp-header__title-row">'
+        f'<h1 class="cpp-header__title">{_e(APP_NAME)}</h1>'
+        f'<span class="cpp-header__ver">v{_e(version)} · 原生 App 协议</span>'
+        "</div>"
+        '<div class="cpp-header__sub">AllCPP 本地抢票工作台 · 账号与配置仅存本机</div>'
+        "</div>"
+        "</div>"
+        f'<div class="cpp-header__status {status_cls}">'
+        f'<span class="cpp-dot {dot_cls}"></span>'
+        f"<span>{status_text}</span>"
+        "</div>"
+        "</header>"
+    )
+
+
+def _account_html(credentials: Credentials | None = None) -> str:
+    creds = credentials if credentials is not None else STORE.load()
+    if not creds.is_logged_in:
         return (
             '<div class="cpp-account-card cpp-account-card--empty">'
-            "尚未登录。推荐使用「原生 App 短信登录」，也可导入浏览器 Cookie 或已有抓包。"
+            "尚未登录。推荐使用下方「原生 App 短信登录」，或展开备用方式导入 Stream HAR 抓包 / 浏览器 Cookie。"
             "</div>"
         )
-    name = _e(credentials.nickname or "CPP 账号")
-    account = _e(_mask_account(credentials.account))
+    name = _e(creds.nickname or "CPP 账号")
+    account = _e(_mask_account(creds.account))
+    uid = f" · UID {creds.user_id}" if creds.user_id else ""
+    verified = "已验证" if creds.verified else "待验证"
     status = ""
-    if credentials.account_status == 2:
+    if creds.account_status == 2:
         status = (
             '<div class="cpp-account-warning">'
-            "⚠️ 该账号还未完成答题，购票前请先到 CPP 官网/App 完成答题。"
+            "⚠️ 该账号还未完成答题，购票前请先到官方 CPP App / 官网完成答题。"
             "</div>"
         )
-    verified = "已验证" if credentials.verified else "待验证"
     return (
         '<div class="cpp-account-card">'
-        f"✅ 已登录：<strong>{name}</strong> · {account}"
+        f"✅ 已登录：<strong>{name}</strong> · {account}{uid}"
         f'<span style="color:#4b5563"> · {verified}</span>'
         f"{status}"
         "</div>"
     )
-
-
-def _hero_html() -> str:
-    icon_data = _data_uri(resource_path("assets", "icon.png"))
-    version = get_app_version()
-    return f"""
-    <section class="cpp-hero">
-      <div>
-        <div class="cpp-hero__eyebrow">AllCPP · CPP Ticket Helper · v{_e(version)}</div>
-        <h1>CPP 抢票助手</h1>
-        <p class="cpp-hero__sub">
-          面向无差别同人站（AllCPP）的本地抢票工具：账号登录、活动与票档加载、
-          实名购票人选择、开售复检、失败重试、结果通知与原生 App 签名下单。账号与配置只保存在本机。
-        </p>
-        <div class="cpp-hero__pills">
-          <span class="cpp-pill">macOS</span>
-          <span class="cpp-pill">Windows</span>
-          <span class="cpp-pill">本地运行</span>
-          <span class="cpp-pill">非官方工具</span>
-        </div>
-      </div>
-      <div class="cpp-hero__logo" aria-label="CPP抢票助手图标">
-        {f'<img src="{icon_data}" alt="CPP抢票助手">' if icon_data else ""}
-      </div>
-    </section>
-    """
 
 
 def _event_html(event: EventInfo) -> str:
@@ -163,20 +200,24 @@ def _event_html(event: EventInfo) -> str:
         if event.logo_url
         else ""
     )
-    link = f'<a href="{_e(event.detail_url)}" target="_blank">打开 CPP 活动/票务页面</a>'
-    return f"""
-    <div class="cpp-event-card">
-      {image}
-      <div class="cpp-event-card__body">
-        <div class="cpp-kicker">{_e(event.type_name or "同人活动")}</div>
-        <h3>{_e(event.name)}</h3>
-        <div class="cpp-event-meta">{_e(event.date_range)}</div>
-        <div class="cpp-event-meta">{_e(event.place)}</div>
-        {f'<p class="cpp-note">{_e(description)}</p>' if description else ""}
-        <div class="cpp-event-links">{link}</div>
-      </div>
-    </div>
-    """
+    link = f'<a href="{_e(event.detail_url)}" target="_blank">打开 CPP 官方页面 ↗</a>'
+    return (
+        '<div class="cpp-event-card">'
+        f"{image}"
+        '<div class="cpp-event-card__body">'
+        f'<div class="cpp-kicker">{_e(event.type_name or "同人活动")}</div>'
+        f"<h3>{_e(event.name)}</h3>"
+        f'<div class="cpp-event-meta">{_e(event.date_range)}</div>'
+        f'<div class="cpp-event-meta">{_e(event.place)}</div>'
+        + (
+            f'<div class="cpp-note" style="margin-top:4px">{_e(description)}</div>'
+            if description
+            else ""
+        )
+        + f'<div class="cpp-event-links">{link}</div>'
+        "</div>"
+        "</div>"
+    )
 
 
 def _ticket_state(ticket: TicketType) -> dict[str, Any]:
@@ -199,24 +240,113 @@ def _ticket_limit(ticket: dict[str, Any]) -> int:
     return max(1, min(4, limit)) if limit else 4
 
 
+def _ticket_remaining_quota(ticket: dict[str, Any]) -> int | None:
+    limit = int(ticket.get("purchase_num") or 0)
+    if not limit:
+        return None
+    locked = int(ticket.get("lock_num") or 0)
+    return max(0, limit - locked)
+
+
 def _ticket_note(ticket: dict[str, Any] | None) -> str:
     if not ticket:
         return ""
-    rows = [
-        f"票档：<strong>{_e(ticket.get('name'))}</strong>"
-        + (f"（{_e(ticket.get('square'))}）" if ticket.get("square") else ""),
-        f"单价：<strong>¥{int(ticket.get('price') or 0) / 100:.2f}</strong>",
-        f"当前余票：<strong>{int(ticket.get('remainder') or 0)}</strong>",
-    ]
-    if ticket.get("purchase_num"):
-        rows.append(f"每人限购：{int(ticket['purchase_num'])} 张")
-    if ticket.get("sell_start_ms"):
-        rows.append(f"开售时间：{_e(format_time_ms(ticket['sell_start_ms']))}")
-    if ticket.get("realname_auth"):
-        rows.append("实名要求：<strong>需要实名购票人</strong>，请按购票数量勾选")
+    price = int(ticket.get("price") or 0) / 100
+    remainder = int(ticket.get("remainder") or 0)
+    limit = int(ticket.get("purchase_num") or 0)
+    locked = int(ticket.get("lock_num") or 0)
+    limit_text = f"{limit} 张" + (f"（已锁 {locked}）" if locked else "") if limit else "不限"
+    sale_text = (
+        format_time_ms(ticket["sell_start_ms"]) if ticket.get("sell_start_ms") else "未公布 / 即时"
+    )
+    realname_text = (
+        "<strong>需要实名</strong>（勾选人数须等于数量）"
+        if ticket.get("realname_auth")
+        else "无需实名购票人"
+    )
+    square = f"（{_e(ticket.get('square'))}）" if ticket.get("square") else ""
+    return (
+        '<div class="cpp-ticket-note">'
+        f'<div class="cpp-ticket-note__full">票档：<strong>{_e(ticket.get("name"))}</strong>{square}</div>'
+        f"<div>单价：<strong>¥{price:.2f}</strong></div>"
+        f"<div>当前余票：<strong>{remainder}</strong></div>"
+        f"<div>每人限购：{limit_text}</div>"
+        f"<div>开售时间：{_e(sale_text)}</div>"
+        f'<div class="cpp-ticket-note__full">实名要求：{realname_text}</div>'
+        "</div>"
+    )
+
+
+def _order_summary_html(
+    tickets_state: dict[str, Any] | None,
+    ticket_value: str | None,
+    quantity: float | int | None,
+    selected_purchasers: list[str] | None,
+) -> str:
+    state = tickets_state or {}
+    ticket = state.get(str(ticket_value or ""))
+    if not isinstance(ticket, dict):
+        return (
+            '<div class="cpp-summary-card cpp-summary-card--empty">'
+            "请在左侧加载活动并选择票档，此处会实时汇总待下单信息。"
+            "</div>"
+        )
+    event_meta = state.get("__event__") if isinstance(state.get("__event__"), dict) else {}
+    event_name = str(event_meta.get("name") or f"活动 {event_meta.get('id', '')}").strip()
+    count = _safe_int(quantity, 1, minimum=1, maximum=_ticket_limit(ticket))
+    total_yuan = int(ticket.get("price") or 0) * count / 100
+    selected_count = len(selected_purchasers or [])
+    quota = _ticket_remaining_quota(ticket)
+
+    if quota is not None and quota < count:
+        badge_cls = "cpp-summary-card__badge--warn"
+        badge_text = f"剩余限购额度不足（可再购 {quota} 张）"
+    elif ticket.get("realname_auth"):
+        if selected_count == count:
+            badge_cls = "cpp-summary-card__badge--ok"
+            badge_text = f"实名购票人已就绪（{selected_count}/{count}）"
+        else:
+            badge_cls = "cpp-summary-card__badge--warn"
+            badge_text = f"需要实名：已选 {selected_count} 位，需恰好 {count} 位"
+    elif selected_count > count:
+        badge_cls = "cpp-summary-card__badge--warn"
+        badge_text = f"已选购票人 {selected_count} 位超过购买数量 {count}"
     else:
-        rows.append("实名要求：不需要实名购票人")
-    return "<div class='cpp-ticket-note'>" + "<br>".join(rows) + "</div>"
+        badge_cls = "cpp-summary-card__badge--ok"
+        badge_text = "非实名票档 · 配置就绪"
+
+    return (
+        '<div class="cpp-summary-card">'
+        '<div class="cpp-summary-card__head">'
+        f"<strong>{_e(event_name)} · {_e(ticket.get('name'))} × {count}</strong>"
+        f'<span class="cpp-summary-card__price">¥{total_yuan:.2f}</span>'
+        "</div>"
+        '<div class="cpp-summary-card__meta">'
+        "下单通道：原生 App 支付宝下单（仅建单，成功后在官方 App「待付款」手动付款）"
+        "</div>"
+        f'<span class="cpp-summary-card__badge {badge_cls}">{_e(badge_text)}</span>'
+        "</div>"
+    )
+
+
+def _notify_summary_html(config: NotificationConfig | None = None) -> str:
+    cfg = config if config is not None else STORE.load_notification_config()
+    remote_names = [name for name in cfg.channel_names if name != "local"]
+    remote_text = "、".join(remote_names) if remote_names else "未配置"
+    issues = cfg.validation_issues()
+    issue_html = (
+        "".join(f'<div style="color:#b91c1c">⚠️ {_e(item)}</div>' for item in issues)
+        if issues
+        else ""
+    )
+    return (
+        '<div class="cpp-notify-summary">'
+        f"<div>当前启用渠道：<strong>{_e(cfg.channel_summary)}</strong></div>"
+        f"<div>已启用远程推送：{_e(remote_text)}</div>"
+        "<div>配置仅写入本机私有文件（权限 0600）；通知正文不含账号、购票人或支付信息。</div>"
+        f"{issue_html}"
+        "</div>"
+    )
 
 
 def _purchaser_choices(purchasers: list[Any]) -> list[tuple[str, str]]:
@@ -244,28 +374,6 @@ def _login_error_text(exc: Exception) -> str:
     return f"{type(exc).__name__}: {exc}"
 
 
-# ---------------------------------------------------------------------------
-# callbacks: login
-# ---------------------------------------------------------------------------
-def _login_password(account: str, password: str) -> tuple[str, str, Any]:
-    account = str(account or "").strip()
-    if not account or not password:
-        return _account_html(), "❌ 请输入账号和密码。", gr.update()
-    client = CppClient()
-    try:
-        credentials = client.login(account, password)
-    except Exception as exc:
-        return _account_html(), f"❌ 登录失败：{_e(_login_error_text(exc))}", gr.update()
-    credentials = _enrich_native_session(credentials)
-    STORE.save(credentials)
-    name = credentials.nickname or credentials.account or account
-    return (
-        _account_html(),
-        f"✅ 旧网页账号密码登录成功：**{_e(name)}**。如果原生 App 接口校验不通过，请改用「原生 App 短信登录」。",
-        gr.update(value=""),
-    )
-
-
 def _enrich_native_session(credentials: Credentials) -> Credentials:
     """Add the anonymous native device cookie and App-style quoted token."""
 
@@ -281,18 +389,19 @@ def _enrich_native_session(credentials: Credentials) -> Credentials:
             auth.close()
         raw_token = merged.get("token") or credentials.token
         if raw_token:
-            if not (raw_token.startswith('"') and raw_token.endswith('"')):
+            if not (len(raw_token) >= 2 and raw_token.startswith('"') and raw_token.endswith('"')):
                 raw_token = json.dumps(raw_token, ensure_ascii=False)
             credentials.token = raw_token
             merged["token"] = raw_token
         credentials.cookies = merged
     except Exception:
-        # Best effort for the legacy password path; native SMS/HAR login is
-        # the supported main path and validates its own session explicitly.
         pass
     return credentials
 
 
+# ---------------------------------------------------------------------------
+# callbacks: account & notifications
+# ---------------------------------------------------------------------------
 def _send_sms(phone: str) -> str:
     """Send an SMS via the captured native App endpoint and keep its session."""
 
@@ -318,30 +427,31 @@ def _send_sms(phone: str) -> str:
         old.close()
     return (
         f"✅ 已按原生 App 流程向 {_e(mask_phone(phone))} 发送验证码（{_e(message)}）。"
-        "请保持本页面打开，尽快输入验证码；短信有频率限制，不要连续点击。"
+        "请保持页面打开并尽快输入验证码，不要连续点击发送。"
     )
 
 
-def _login_sms(phone: str, code: str) -> tuple[str, str, Any]:
+def _login_sms(phone: str, code: str) -> tuple[str, str, str, Any]:
     """Exchange the SMS code using the same native session that requested it."""
 
     global _PENDING_APP_LOGIN, _PENDING_APP_PHONE
     phone = str(phone or "").strip()
     code = str(code or "").strip()
     if not phone or not code:
-        return _account_html(), "❌ 请输入手机号和验证码。", gr.update()
+        creds = _load_credentials()
+        return _header_html(creds), _account_html(creds), "❌ 请输入手机号和验证码。", gr.update()
     with _APP_LOGIN_LOCK:
         auth = _PENDING_APP_LOGIN if _PENDING_APP_PHONE == phone else None
     if auth is None:
-        # The page/process may have restarted after sending the code.  We can
-        # still try with a fresh native session, but cannot recover old cookies.
         auth = AppAuthClient(profile=STORE.load_app_profile())
         try:
             auth.bootstrap()
         except Exception as exc:
             auth.close()
+            creds = _load_credentials()
             return (
-                _account_html(),
+                _header_html(creds),
+                _account_html(creds),
                 f"❌ 原生登录初始化失败：{_e(_login_error_text(exc))}",
                 gr.update(),
             )
@@ -359,7 +469,13 @@ def _login_sms(phone: str, code: str) -> tuple[str, str, Any]:
         finally:
             verifier.close()
     except Exception as exc:
-        return _account_html(), f"❌ 短信登录失败：{_e(_login_error_text(exc))}", gr.update()
+        creds = _load_credentials()
+        return (
+            _header_html(creds),
+            _account_html(creds),
+            f"❌ 短信登录失败：{_e(_login_error_text(exc))}",
+            gr.update(),
+        )
     STORE.save(credentials)
     STORE.save_app_profile(auth.profile)
     with _APP_LOGIN_LOCK:
@@ -368,45 +484,118 @@ def _login_sms(phone: str, code: str) -> tuple[str, str, Any]:
     auth.close()
     name = credentials.nickname or credentials.account or phone
     return (
-        _account_html(),
+        _header_html(credentials),
+        _account_html(credentials),
         f"✅ 原生 App 短信登录成功：**{_e(name)}**。会话已保存到本机私有文件。",
         gr.update(value=""),
     )
 
 
-def _import_cookie(cookie_text: str) -> tuple[str, str, Any]:
+def _import_har_file(file_path: Any) -> tuple[str, str, str]:
+    """Import native App credentials and device profile from a Stream HAR capture."""
+
+    if not file_path:
+        creds = _load_credentials()
+        return _header_html(creds), _account_html(creds), gr.update()
+    try:
+        credentials, profile, summary = import_har_auth(str(file_path))
+    except HarImportError as exc:
+        creds = _load_credentials()
+        return _header_html(creds), _account_html(creds), f"❌ HAR 导入失败：{_e(exc)}"
+    verifier = AppCppClient(credentials, profile=profile)
+    try:
+        credentials = verifier.sync_user()
+    except Exception as exc:
+        creds = _load_credentials()
+        return (
+            _header_html(creds),
+            _account_html(creds),
+            f"❌ HAR 登录态校验失败：{_e(_login_error_text(exc))}（抓包可能已过期）。",
+        )
+    finally:
+        _close_quietly(verifier)
+    STORE.save(credentials)
+    STORE.save_app_profile(profile)
+    name = credentials.nickname or credentials.account or f"UID {credentials.user_id}"
+    return (
+        _header_html(credentials),
+        _account_html(credentials),
+        f"✅ HAR 抓包导入成功：**{_e(name)}**（App {_e(summary.app_version)} / iOS {_e(summary.device_version)}）。",
+    )
+
+
+def _import_cookie(cookie_text: str) -> tuple[str, str, str, Any]:
     cookies = extract_login_state(cookie_text)
     if not cookies:
+        creds = _load_credentials()
         return (
-            _account_html(),
+            _header_html(creds),
+            _account_html(creds),
             "❌ 没识别到 Cookie。请粘贴 `token=...; JSESSIONID=...` 或浏览器导出的 Cookie JSON。",
             gr.update(),
         )
     if not cookies.get("token"):
+        creds = _load_credentials()
         return (
-            _account_html(),
+            _header_html(creds),
+            _account_html(creds),
             "❌ Cookie 中缺少 `token`，请从 cp.allcpp.cn 重新复制。",
             gr.update(),
         )
-    client = CppClient()
+    candidate = _enrich_native_session(
+        Credentials(token=cookies["token"], cookies=cookies, updated_at=time.time())
+    )
+    client = AppCppClient(candidate, profile=STORE.load_app_profile())
     try:
-        credentials = client.verify_cookies(cookies)
+        credentials = client.sync_user()
     except Exception as exc:
+        creds = _load_credentials()
         return (
-            _account_html(),
-            f"❌ 登录态校验失败：{_e(_login_error_text(exc))}。请确认 Cookie 来自当前登录的浏览器且未过期。",
+            _header_html(creds),
+            _account_html(creds),
+            f"❌ 登录态校验失败：{_e(_login_error_text(exc))}。若原生网关不接受网页 Cookie，请改用短信登录或 HAR 抓包。",
             gr.update(),
         )
-    credentials = _enrich_native_session(credentials)
+    finally:
+        _close_quietly(client)
     STORE.save(credentials)
     return (
-        _account_html(),
-        "✅ Cookie 校验通过并已保存。建议尽快完成抢票；登录态过期后请重新导入。",
+        _header_html(credentials),
+        _account_html(credentials),
+        "✅ Cookie 校验通过并已保存（已按原生 App 协议验证）。",
         gr.update(value=""),
     )
 
 
-def _logout() -> tuple[str, str, Any, str]:
+def _verify_account() -> tuple[str, str, str]:
+    credentials = _load_credentials()
+    if not credentials.is_logged_in:
+        return (
+            _header_html(credentials),
+            _account_html(credentials),
+            "⚠️ 当前尚未登录，请先使用短信登录或导入 HAR 抓包。",
+        )
+    client = _client_from_store()
+    try:
+        verified = client.sync_user()
+    except Exception as exc:
+        return (
+            _header_html(credentials),
+            _account_html(credentials),
+            f"❌ 登录态校验失败：{_e(_login_error_text(exc))}，请重新登录。",
+        )
+    finally:
+        _close_quietly(client)
+    STORE.save(verified)
+    name = verified.nickname or verified.account or f"UID {verified.user_id}"
+    return (
+        _header_html(verified),
+        _account_html(verified),
+        f"✅ 原生 App 会话有效：**{_e(name)}**（UID {verified.user_id}）。",
+    )
+
+
+def _logout() -> tuple[str, str, str, Any, str]:
     global _PENDING_APP_LOGIN, _PENDING_APP_PHONE
     with _APP_LOGIN_LOCK:
         pending = _PENDING_APP_LOGIN
@@ -414,84 +603,127 @@ def _logout() -> tuple[str, str, Any, str]:
         _PENDING_APP_PHONE = ""
     if pending is not None:
         pending.close()
-    STORE.clear()
+    empty = STORE.clear()
     return (
-        _account_html(),
+        _header_html(empty),
+        _account_html(empty),
         "已退出本地登录态。服务器端会话可能需要等待自然过期。",
         gr.update(choices=[], value=[]),
         "登录后可读取购票人。",
     )
 
 
-def _export_login_state() -> tuple[Any, str]:
-    credentials = STORE.load()
-    if not credentials.is_logged_in:
-        return gr.update(value=None, visible=False), "❌ 当前未登录，无法导出登录态。"
-    payload = build_login_export(credentials)
-    export_dir = STORE.root / "exports"
-    export_dir.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(CN_TZ).strftime("%Y%m%d-%H%M%S")
-    path = dump_login_export(export_dir / f"cpp-login-{stamp}.json", payload)
-    name = credentials.nickname or credentials.account or "CPP 账号"
-    return (
-        gr.update(value=str(path), visible=True),
-        f"✅ 已导出 **{_e(name)}** 的登录态。\n\n"
-        "⚠️ 该文件包含 Cookie/token，等同于账号密码；请勿分享或上传，"
-        f"只在自己的可信设备间迁移，用完建议删除。\n\n文件：`{path}`",
+def _save_notification_settings(
+    local_enabled: bool,
+    sound: bool,
+    events: list[str] | None,
+    ntfy_url: str = "",
+    ntfy_username: str = "",
+    ntfy_password: str = "",
+    bark_token: str = "",
+    serverchan_key: str = "",
+    pushplus_token: str = "",
+    telegram_bot_token: str = "",
+    telegram_chat_id: str = "",
+    telegram_http_proxy: str = "",
+) -> tuple[str, str]:
+    current = STORE.load_notification_config().to_dict()
+    current["local_enabled"] = bool(local_enabled)
+    current["sound"] = bool(sound)
+    current["events"] = [event for event in (events or []) if event in NOTIFY_EVENTS]
+    current["ntfy_url"] = str(ntfy_url or "").strip()
+    current["ntfy_username"] = str(ntfy_username or "").strip()
+    current["ntfy_password"] = str(ntfy_password or "").strip()
+    current["bark_token"] = str(bark_token or "").strip()
+    current["serverchan_key"] = str(serverchan_key or "").strip()
+    current["pushplus_token"] = str(pushplus_token or "").strip()
+    current["telegram_bot_token"] = str(telegram_bot_token or "").strip()
+    current["telegram_chat_id"] = str(telegram_chat_id or "").strip()
+    current["telegram_http_proxy"] = str(telegram_http_proxy or "").strip()
+    config = NotificationConfig.from_mapping(current).normalized()
+    issues = config.validation_issues()
+    if issues:
+        return _notify_summary_html(config), "❌ 配置校验失败：" + "；".join(_e(i) for i in issues)
+    try:
+        STORE.save_notification_config(config)
+    except OSError as exc:
+        return _notify_summary_html(config), f"❌ 保存通知配置失败：{_e(exc)}"
+    return _notify_summary_html(config), "✅ 通知设置已保存到本机私有文件，将在下次抢票生效。"
+
+
+def _test_notification(
+    local_enabled: bool,
+    sound: bool,
+    events: list[str] | None,
+    ntfy_url: str = "",
+    ntfy_username: str = "",
+    ntfy_password: str = "",
+    bark_token: str = "",
+    serverchan_key: str = "",
+    pushplus_token: str = "",
+    telegram_bot_token: str = "",
+    telegram_chat_id: str = "",
+    telegram_http_proxy: str = "",
+) -> tuple[str, str]:
+    summary_html, save_msg = _save_notification_settings(
+        local_enabled,
+        sound,
+        events,
+        ntfy_url,
+        ntfy_username,
+        ntfy_password,
+        bark_token,
+        serverchan_key,
+        pushplus_token,
+        telegram_bot_token,
+        telegram_chat_id,
+        telegram_http_proxy,
     )
-
-
-def _import_login_file(file_path: Any) -> tuple[str, str]:
-    if not file_path:
-        return _account_html(), gr.update()
-    try:
-        login = load_login_export(str(file_path))
-    except ValueError as exc:
-        return _account_html(), f"❌ {_e(exc)}"
-    client = CppClient()
-    try:
-        credentials = client.verify_cookies(login["cookies"])
-    except Exception as exc:
-        return (
-            _account_html(),
-            f"❌ 登录态文件校验失败：{_e(_login_error_text(exc))}（文件可能已过期）。",
-        )
-    if login.get("account") and not credentials.account:
-        credentials.account = str(login["account"])
-    if login.get("nickname") and not credentials.nickname:
-        credentials.nickname = str(login["nickname"])
-    credentials = _enrich_native_session(credentials)
-    STORE.save(credentials)
-    return _account_html(), "✅ 登录态文件校验通过并已恢复。建议用完后删除该文件。"
+    if save_msg.startswith("❌"):
+        return summary_html, save_msg
+    config = STORE.load_notification_config()
+    notifier = TicketNotifier(config)
+    if not notifier.channel_ids:
+        return summary_html, "⚠️ 未启用任何通知渠道（请开启本机通知或填写 ntfy / 其他远程渠道）。"
+    results = notifier.send(
+        "AllCPP 通知测试",
+        "这是一条测试通知，不代表抢票结果。",
+    )
+    delivered = sum(1 for item in results if item.ok)
+    if delivered == len(results):
+        return summary_html, f"✅ 测试通知已送达（{delivered}/{len(results)} 个渠道）。"
+    failed = "、".join(f"{item.channel}: {item.error}" for item in results if not item.ok)
+    return summary_html, f"⚠️ 测试通知部分失败（{delivered}/{len(results)} 送达）：{_e(failed)}"
 
 
 # ---------------------------------------------------------------------------
 # callbacks: event, ticket and purchasers
 # ---------------------------------------------------------------------------
 def _refresh_purchasers(
-    event_value: str,
-    ticket_value: str,
     selected: list[str] | None,
 ) -> tuple[Any, str]:
     credentials = _load_credentials()
     if not credentials.is_logged_in:
         return (
             gr.update(choices=[], value=[]),
-            "登录后可读取常用购票人。请先完成登录。",
+            "登录后可读取常用购票人。",
         )
+    client = _client_from_store()
     try:
-        purchasers = _client_from_store().get_purchasers()
+        purchasers = client.get_purchasers()
     except Exception as exc:
         return (
             gr.update(choices=[], value=[]),
             f"❌ 读取购票人失败：{_e(exc)}",
         )
+    finally:
+        _close_quietly(client)
     choices = _purchaser_choices(purchasers)
     selected_values = _preserve_selected(selected, choices)
     if not choices:
-        info = "账号下暂无常用购票人。请先在 CPP 官网/App 的「购票人管理」中添加实名信息。"
+        info = "账号下暂无常用购票人。请先在官方 CPP App 的「购票人管理」中添加实名信息。"
     else:
-        info = f"已读取 {len(choices)} 位购票人。实名票档请按购票数量勾选，开售后不可修改。"
+        info = f"已读取 {len(choices)} 位常用购票人；实名票档请按购买数量勾选。"
     return gr.update(choices=choices, value=selected_values), info
 
 
@@ -500,7 +732,7 @@ def _load_event(
     current_ticket: str | None,
     current_quantity: float | int | None,
     current_purchasers: list[str] | None,
-) -> tuple[Any, Any, Any, Any, Any, Any, Any, str, str]:
+) -> tuple[Any, ...]:
     try:
         event_id = parse_event_id(event_input)
     except ValueError as exc:
@@ -512,7 +744,8 @@ def _load_event(
             gr.update(),
             gr.update(),
             gr.update(),
-            "",
+            gr.update(),
+            gr.update(),
             f"❌ {_e(exc)}",
         )
 
@@ -529,14 +762,18 @@ def _load_event(
             gr.update(),
             gr.update(),
             gr.update(),
-            "",
+            gr.update(),
+            gr.update(),
             f"❌ 加载失败：{_e(exc)}",
         )
+    finally:
+        _close_quietly(client)
 
     if not event.name and ticket_data.event.name:
         event.name = ticket_data.event.name
     tickets = ticket_data.tickets
     if not tickets:
+        empty_summary = _order_summary_html({}, None, 1, [])
         return (
             _event_html(event),
             gr.update(choices=[], value=None),
@@ -544,7 +781,8 @@ def _load_event(
             gr.update(),
             gr.update(choices=[], value=[]),
             "",
-            gr.update(),
+            {},
+            empty_summary,
             "",
             "❌ 该活动当前没有可售票档（或尚未公布票档）。",
         )
@@ -555,16 +793,15 @@ def _load_event(
     if ticket_id not in allowed:
         ticket_id = str(tickets[0].id)
     selected_ticket = next(ticket for ticket in tickets if str(ticket.id) == ticket_id)
-    limit = _ticket_limit(_ticket_state(selected_ticket))
-    try:
-        quantity = int(current_quantity or 1)
-    except (TypeError, ValueError):
-        quantity = 1
-    quantity = max(1, min(limit, quantity))
-    start_time = (
-        format_time_ms(selected_ticket.sell_start_ms) if selected_ticket.sell_start_ms else ""
+    selected_dict = _ticket_state(selected_ticket)
+    limit = _ticket_limit(selected_dict)
+    quantity = _safe_int(current_quantity, 1, minimum=1, maximum=limit)
+    start_update = (
+        format_time_ms(selected_ticket.sell_start_ms)
+        if selected_ticket.sell_start_ms
+        else gr.update()
     )
-    state = {str(ticket.id): _ticket_state(ticket) for ticket in tickets}
+    state: dict[str, Any] = {str(ticket.id): _ticket_state(ticket) for ticket in tickets}
     state["__event__"] = {
         "id": event.id,
         "name": event.name,
@@ -572,22 +809,28 @@ def _load_event(
         "place": event.place,
     }
 
-    purchaser_update, purchaser_info = _refresh_purchasers(
-        str(event_id), ticket_id, current_purchasers
-    )
-    if not _load_credentials().is_logged_in:
-        purchaser_info = "登录后可读取常用购票人；当前仍可查看活动与票档。"
+    logged_in = _load_credentials().is_logged_in
+    if logged_in:
+        purchaser_update, purchaser_info = _refresh_purchasers(current_purchasers)
+        selected_purchasers = list(purchaser_update.get("value") or [])
+    else:
+        purchaser_update = gr.update(choices=[], value=[])
+        selected_purchasers = []
+        purchaser_info = "登录后可读取常用购票人；当前仍可预览活动与票档。"
+
+    summary = _order_summary_html(state, ticket_id, quantity, selected_purchasers)
     feedback = f"✅ 已加载 **{_e(event.name)}**，共 {len(tickets)} 个票档。" + (
-        " 登录后可选择实名购票人。" if not _load_credentials().is_logged_in else ""
+        " 登录后可选择实名购票人。" if not logged_in else ""
     )
     return (
         _event_html(event),
         gr.update(choices=choices, value=ticket_id),
         gr.update(value=quantity, maximum=limit),
-        start_time,
+        start_update,
         purchaser_update,
-        _ticket_note(_ticket_state(selected_ticket)),
+        _ticket_note(selected_dict),
         state,
+        summary,
         purchaser_info,
         feedback,
     )
@@ -596,240 +839,33 @@ def _load_event(
 def _on_ticket_change(
     ticket_value: str | None,
     current_quantity: float | int | None,
+    selected_purchasers: list[str] | None,
     tickets_state: dict[str, Any] | None,
-) -> tuple[Any, Any, Any]:
-    tickets_state = tickets_state or {}
-    ticket = tickets_state.get(str(ticket_value or ""))
-    if not ticket:
-        return gr.update(), gr.update(), gr.update()
+) -> tuple[Any, Any, Any, Any]:
+    state = tickets_state or {}
+    ticket = state.get(str(ticket_value or ""))
+    if not isinstance(ticket, dict):
+        return gr.update(), gr.update(), gr.update(), _order_summary_html(state, None, 1, [])
     limit = _ticket_limit(ticket)
-    try:
-        quantity = int(current_quantity or 1)
-    except (TypeError, ValueError):
-        quantity = 1
-    quantity = max(1, min(limit, quantity))
-    start_time = format_time_ms(ticket.get("sell_start_ms")) if ticket.get("sell_start_ms") else ""
+    quantity = _safe_int(current_quantity, 1, minimum=1, maximum=limit)
+    start_update = (
+        format_time_ms(ticket.get("sell_start_ms")) if ticket.get("sell_start_ms") else gr.update()
+    )
     return (
         _ticket_note(ticket),
         gr.update(value=quantity, maximum=limit),
-        start_time,
+        start_update,
+        _order_summary_html(state, ticket_value, quantity, selected_purchasers),
     )
 
 
-def _export_config(
-    event_input: str,
+def _refresh_summary(
     ticket_value: str | None,
     quantity: float | int | None,
     selected_purchasers: list[str] | None,
-    start_time: str,
-    interval_ms: float | int | None,
-    duration_minutes: float | int | None,
-    payment_channel: str,
-    submit_at_start: bool,
     tickets_state: dict[str, Any] | None,
-) -> tuple[Any, str]:
-    try:
-        event_id = parse_event_id(event_input)
-    except ValueError as exc:
-        return gr.update(value=None, visible=False), f"❌ {_e(exc)}"
-
-    tickets_state = tickets_state or {}
-    ticket = tickets_state.get(str(ticket_value or ""))
-    if not ticket:
-        return (
-            gr.update(value=None, visible=False),
-            "❌ 请先加载活动并选择票档，再导出配置。",
-        )
-
-    event_meta = tickets_state.get("__event__")
-    if not isinstance(event_meta, dict):
-        event_meta = {}
-    event_meta = {**event_meta, "id": event_meta.get("id") or event_id}
-    try:
-        payload = build_config(
-            event=event_meta,
-            ticket=ticket,
-            quantity=int(quantity or 1),
-            purchaser_ids=list(selected_purchasers or []),
-            run={
-                "start_time": start_time,
-                "interval_ms": interval_ms,
-                "duration_minutes": duration_minutes,
-                "payment_channel": payment_channel,
-                "submit_at_start": submit_at_start,
-            },
-        )
-    except ValueError as exc:
-        return gr.update(value=None, visible=False), f"❌ {_e(exc)}"
-
-    export_dir = STORE.root / "exports"
-    export_dir.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(CN_TZ).strftime("%Y%m%d-%H%M%S")
-    ticket_id = int(ticket.get("id") or 0)
-    path = dump_config(
-        export_dir / f"cpp-config-{event_id}-{ticket_id}-{stamp}.json",
-        payload,
-    )
-    name = str(event_meta.get("name") or event_id)
-    return (
-        gr.update(value=str(path), visible=True),
-        f"✅ 已导出 **{_e(name)}** 的抢票配置。\n\n"
-        "配置包含活动、票档、数量、购票人 ID 和开售/重试设置；"
-        "**不包含 Cookie/token**，但包含购票人 ID，请仅保存在自己的可信设备上。\n\n"
-        f"文件：`{path}`",
-    )
-
-
-def _import_config(file_path: Any) -> tuple[Any, ...]:
-    """Load a JSON config and fill the event, ticket, purchaser and run fields.
-
-    Importing never starts a run.  The user must review the summary and click
-    「开始抢票」 explicitly.
-    """
-
-    unchanged = gr.update()
-    if not file_path:
-        return (
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            "请选择从「活动与票档」导出的 JSON 配置文件。",
-            "",
-        )
-
-    try:
-        config = load_config(str(file_path))
-    except ValueError as exc:
-        return (
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            f"❌ 导入失败：{_e(exc)}",
-            "",
-        )
-
-    event = config.get("event") or {}
-    selection = config.get("selection") or {}
-    run = config.get("run") or {}
-    event_id = int(event.get("id") or 0)
-    ticket_id = int(selection.get("ticket_type_id") or 0)
-    event_ref = str(event.get("url") or event_id)
-    quantity = int(selection.get("quantity") or 1)
-    purchaser_ids = [str(value) for value in (selection.get("purchaser_ids") or [])]
-
-    loaded = _load_event(event_ref, str(ticket_id), quantity, purchaser_ids)
-    (
-        event_info_update,
-        ticket_update,
-        quantity_update,
-        loaded_start_time,
-        purchaser_update,
-        ticket_note_update,
-        state_update,
-        purchaser_info_update,
-        event_feedback_update,
-    ) = loaded
-
-    if str(event_feedback_update or "").startswith("❌"):
-        return (
-            event_ref,
-            event_info_update,
-            ticket_update,
-            quantity_update,
-            loaded_start_time,
-            purchaser_update,
-            ticket_note_update,
-            state_update,
-            purchaser_info_update,
-            event_feedback_update,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            f"❌ 导入失败：{_e(event_feedback_update)}",
-            "",
-        )
-
-    warnings: list[str] = []
-    if str(ticket_update.get("value")) != str(ticket_id):
-        warnings.append("配置中的票档在当前活动中不存在，已保留活动但未应用该票档")
-    if int(quantity_update.get("value") or 0) != quantity:
-        warnings.append(
-            f"配置数量 {quantity} 超过当前票档限购，已调整为 {quantity_update.get('value')}"
-        )
-    selected_purchasers = [str(value) for value in (purchaser_update.get("value") or [])]
-    missing_purchasers = [value for value in purchaser_ids if value not in selected_purchasers]
-    if missing_purchasers:
-        warnings.append(f"有 {len(missing_purchasers)} 位配置中的购票人不在当前账号中，已忽略")
-
-    start_time = str(run.get("start_time") or "").strip() or loaded_start_time
-    interval = int(run.get("interval_ms") or DEFAULT_INTERVAL_MS)
-    duration = int(run.get("duration_minutes") or DEFAULT_DURATION_MINUTES)
-    channel = str(run.get("payment_channel") or "wechat")
-    if channel not in PAY_CHANNELS:
-        channel = "wechat"
-    submit_at_start = bool(run.get("submit_at_start", True))
-
-    event_name = str(event.get("name") or event_id)
-    ticket_name = str(selection.get("ticket_name") or ticket_id)
-    summary = (
-        "### 已导入配置\n"
-        f"- 活动：**{_e(event_name)}**（ID {event_id}）\n"
-        f"- 票档：**{_e(ticket_name)}**（ID {ticket_id}）\n"
-        f"- 数量：{quantity}\n"
-        f"- 开售时间：{_e(start_time or '立即')}\n"
-        f"- 重试间隔：{interval}ms；最长运行：{duration} 分钟\n"
-        f"- 支付方式：{_e(PAY_CHANNELS.get(channel, channel))}\n"
-        f"- 开售瞬间直接下单：{'是' if submit_at_start else '否（先查余票）'}\n"
-        f"- 购票人：{len(selected_purchasers)} 位\n\n"
-        "请核对后点击「开始抢票」。**导入不会自动开始抢票。**"
-    )
-    if warnings:
-        summary += "\n\n⚠️ " + "；".join(warnings)
-    feedback = "✅ 配置已导入，请核对下方信息后再开始抢票。"
-    if warnings:
-        feedback += " 有警告：" + "；".join(warnings)
-
-    return (
-        event_ref,
-        event_info_update,
-        ticket_update,
-        quantity_update,
-        start_time,
-        purchaser_update,
-        ticket_note_update,
-        state_update,
-        purchaser_info_update,
-        event_feedback_update,
-        gr.update(value=interval),
-        gr.update(value=duration),
-        gr.update(value=channel),
-        gr.update(value=submit_at_start),
-        feedback,
-        summary,
-    )
+) -> str:
+    return _order_summary_html(tickets_state, ticket_value, quantity, selected_purchasers)
 
 
 # ---------------------------------------------------------------------------
@@ -843,214 +879,248 @@ def _on_start(
     start_time: str,
     interval_ms: float | int | None,
     duration_minutes: float | int | None,
-    payment_channel: str,
+    warmup_seconds: float | int | None,
     submit_at_start: bool,
     tickets_state: dict[str, Any] | None,
-) -> str:
+) -> tuple[Any, Any, Any, Any, Any]:
+    unchanged = (gr.update(), gr.update(), gr.update(), gr.update())
+
     if RUNNER.is_running:
-        return "⚠️ 当前已有抢票任务在运行；请先停止或等待结束。"
+        return ("⚠️ 当前已有抢票任务在运行，请先停止或等待结束。", *unchanged)
     credentials = _load_credentials()
     if not credentials.is_logged_in:
-        return "❌ 请先在「账号登录」中登录 AllCPP 账号。"
+        return ("❌ 请先在「账号与通知」中登录 AllCPP 账号。", *unchanged)
     try:
         event_id = parse_event_id(event_input)
     except ValueError as exc:
-        return f"❌ {_e(exc)}"
+        return (f"❌ {_e(exc)}", *unchanged)
     try:
         ticket_id = int(ticket_value or 0)
     except (TypeError, ValueError):
         ticket_id = 0
     if not ticket_id:
-        return "❌ 请先加载活动并选择票档。"
+        return ("❌ 请先加载活动并选择票档。", *unchanged)
 
-    ticket = (tickets_state or {}).get(str(ticket_id))
-    if not ticket:
-        return "❌ 票档信息已失效，请重新加载活动。"
-    if ticket.get("realname_auth") and len(selected_purchasers or []) != int(quantity or 1):
-        return f"❌ 该票档需要实名购票人，请选择恰好 {int(quantity or 1)} 位购票人。"
-    if ticket.get("realname_auth") and not selected_purchasers:
-        return "❌ 该票档需要实名购票人，请先勾选购票人。"
-    if int(quantity or 1) > _ticket_limit(ticket):
-        return f"❌ 该票档每人最多购买 {_ticket_limit(ticket)} 张。"
-    if str(start_time or "").strip():
-        try:
-            parse_start_time(str(start_time))
-        except ValueError as exc:
-            return f"❌ {exc}"
+    state = tickets_state or {}
+    event_meta = state.get("__event__") if isinstance(state.get("__event__"), dict) else {}
+    loaded_event_id = int(event_meta.get("id") or 0)
+    if loaded_event_id and loaded_event_id != event_id:
+        return ("❌ 活动输入框已修改，请先点击「加载活动」刷新票档后再开始。", *unchanged)
+
+    ticket = state.get(str(ticket_id))
+    if not isinstance(ticket, dict):
+        return ("❌ 票档信息已失效，请重新加载活动。", *unchanged)
 
     try:
-        interval = max(250, min(5000, int(interval_ms or DEFAULT_INTERVAL_MS)))
-        duration = max(
-            1, min(MAX_DURATION_MINUTES, int(duration_minutes or DEFAULT_DURATION_MINUTES))
+        raw_count = int(quantity)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return ("❌ 购买数量必须是正整数。", *unchanged)
+    limit = _ticket_limit(ticket)
+    if raw_count < 1 or raw_count > limit:
+        return (f"❌ 购买数量需在 1–{limit} 张之间。", *unchanged)
+    quota = _ticket_remaining_quota(ticket)
+    if quota is not None and quota < raw_count:
+        return (
+            f"❌ 该票档每人限购 {ticket.get('purchase_num')} 张，已锁 {ticket.get('lock_num')} 张，最多还可购 {quota} 张。",
+            *unchanged,
         )
-        count = max(1, min(_ticket_limit(ticket), int(quantity or 1)))
+
+    purchaser_ids = [
+        int(value)
+        for value in (selected_purchasers or [])
+        if str(value).isdigit() and int(value) > 0
+    ]
+    if ticket.get("realname_auth") and len(purchaser_ids) != raw_count:
+        return (f"❌ 该票档需要实名购票人，请勾选恰好 {raw_count} 位购票人。", *unchanged)
+    if len(purchaser_ids) > raw_count:
+        return ("❌ 勾选的购票人数量不能多于购买数量。", *unchanged)
+
+    clean_start = str(start_time or "").strip()
+    if clean_start:
+        try:
+            parse_start_time(clean_start)
+        except ValueError as exc:
+            return (f"❌ {_e(exc)}", *unchanged)
+
+    interval = _safe_int(
+        interval_ms, DEFAULT_INTERVAL_MS, minimum=MIN_INTERVAL_MS, maximum=MAX_INTERVAL_MS
+    )
+    duration = _safe_int(
+        duration_minutes, DEFAULT_DURATION_MINUTES, minimum=1, maximum=MAX_DURATION_MINUTES
+    )
+    warmup = _safe_int(
+        warmup_seconds, DEFAULT_WARMUP_SECONDS, minimum=0, maximum=MAX_WARMUP_SECONDS
+    )
+
+    try:
         client = _client_from_store()
         config = RunConfig(
             event_id=event_id,
             ticket_type_id=ticket_id,
             ticket_name=str(ticket.get("name") or ""),
-            event_name="",
-            count=count,
-            purchaser_ids=[
-                int(value) for value in (selected_purchasers or []) if str(value).isdigit()
-            ],
-            start_time=str(start_time or "").strip(),
+            event_name=str(event_meta.get("name") or ""),
+            count=raw_count,
+            purchaser_ids=purchaser_ids,
+            start_time=clean_start,
             interval_ms=interval,
             duration_minutes=duration,
+            warmup_seconds=warmup,
             payment_channel="alipay",
             submit_at_start=bool(submit_at_start),
         )
         RUNNER.start(config, client)
     except Exception as exc:
-        return f"❌ 启动失败：{_e(_login_error_text(exc))}"
+        return (f"❌ 启动失败：{_e(_login_error_text(exc))}", *unchanged)
 
-    settings = {
-        "event": str(event_input or "").strip(),
-        "ticket_id": ticket_id,
-        "quantity": count,
-        "start_time": str(start_time or "").strip(),
-        "interval_ms": interval,
-        "duration_minutes": duration,
-        "payment_channel": "alipay",
-        "submit_at_start": bool(submit_at_start),
-    }
-    STORE.save_settings(settings)
-    target = f"；预计开售时间 {start_time}" if start_time else "；立即开始"
-    return f"✅ 已启动抢票{_e(target)}。运行日志见下方；成功后请及时支付。"
+    STORE.save_settings(
+        {
+            "event": str(event_input or "").strip(),
+            "ticket_id": ticket_id,
+            "quantity": raw_count,
+            "start_time": clean_start,
+            "interval_ms": interval,
+            "duration_minutes": duration,
+            "warmup_seconds": warmup,
+            "payment_channel": "alipay",
+            "submit_at_start": bool(submit_at_start),
+        }
+    )
+    target = f"；计划开售时间 {clean_start}" if clean_start else "；立即开始"
+    return (
+        f"✅ 已启动抢票{_e(target)}。请保持页面打开，成功后请立即在官方 App 付款。",
+        _status_html("running", None),
+        "",
+        "",
+        None,
+    )
 
 
 def _on_stop() -> str:
-    RUNNER.stop()
-    return "已发送停止请求。如果下单请求已经发出，程序会等待该请求返回。"
+    if RUNNER.stop():
+        return "⏹ 已发送停止请求。若下单请求已经发出，程序会等待该请求返回。"
+    return "当前没有正在运行的抢票任务。"
 
 
 def _status_html(state: str, result: RunResult | None) -> str:
     if state == "running":
         return (
             '<div class="cpp-run-status cpp-run-status--running">'
-            "⏳ 正在运行：请保持程序打开，不要关闭本页面。"
+            '<span class="cpp-dot cpp-dot--run"></span>'
+            "<span><strong>正在运行</strong>：请保持程序打开，不要关闭本页面。</span>"
             "</div>"
         )
     if state in {"success", "failed", "blocked", "uncertain", "stopped"}:
-        label = {
-            "success": "✅ 下单成功",
-            "failed": "❌ 未抢到 / 运行失败",
-            "blocked": "⛔ 需要人工处理",
-            "uncertain": "⚠️ 订单结果不确定",
-            "stopped": "⏹ 已停止",
-        }.get(state, state)
+        meta = {
+            "success": ("cpp-run-status--success", "cpp-dot--ok", "下单成功"),
+            "failed": ("cpp-run-status--error", "cpp-dot--err", "未抢到 / 运行结束"),
+            "blocked": ("cpp-run-status--error", "cpp-dot--err", "需要人工处理"),
+            "uncertain": ("cpp-run-status--error", "cpp-dot--warn", "订单结果不确定"),
+            "stopped": ("", "cpp-dot--off", "已停止"),
+        }[state]
+        cls, dot, label = meta
+        detail = f"：{_e(result.message)}" if result and result.message else ""
         return (
-            '<div class="cpp-run-status">'
-            f"{label}" + (f"：{_e(result.message)}" if result and result.message else "") + "</div>"
+            f'<div class="cpp-run-status {cls}">'
+            f'<span class="cpp-dot {dot}"></span>'
+            f"<span><strong>{label}</strong>{detail}</span>"
+            "</div>"
         )
-    return '<div class="cpp-run-status">尚未开始。登录、加载活动、选择票档后即可开始。</div>'
+    return (
+        '<div class="cpp-run-status">'
+        '<span class="cpp-dot cpp-dot--off"></span>'
+        "<span>尚未开始。选择场次、票档与实名购票人后点击「开始抢票」。</span>"
+        "</div>"
+    )
 
 
 def _result_html(result: RunResult | None) -> str:
-    if not result or not result.success:
-        if result and result.state == "uncertain":
+    if not result:
+        return ""
+    if not result.success:
+        if result.state == "uncertain":
             return (
                 '<div class="cpp-result cpp-result--failed">'
-                "⚠️ <strong>下单结果不确定</strong>。请不要重复提交，先打开 CPP「我的票单 → 待付款」"
-                "核实是否已经生成订单；如果已经生成，必须立即支付。"
+                "⚠️ <strong>下单结果不确定</strong>。请不要重复提交，立刻打开官方 CPP App「我的票单 → 待付款」"
+                "核实是否已经生成订单；如已生成请立即支付。"
                 "</div>"
             )
-        if result and result.state == "blocked":
+        if result.state == "blocked":
             return (
                 '<div class="cpp-result cpp-result--failed">'
-                "⛔ 平台要求完成人机校验或答题。本工具不会自动破解验证码；"
-                "不会代答，请到 CPP 官网/App 手动完成，再重新登录或导入最新 Cookie。"
+                "⛔ <strong>平台要求完成人机校验或答题</strong>。本工具不会自动破解验证码也不会代答，"
+                "请到官方 CPP App / 官网手动完成后再试。"
                 "</div>"
             )
         return ""
+
     order = result.order
-    lines = ["<div class='cpp-result cpp-result--success'>", "<strong>下单成功</strong>"]
+    lines = [
+        "<div class='cpp-result cpp-result--success'>",
+        "<strong>🎉 原生 App 下单成功</strong>",
+    ]
     if order and order.order_id:
         lines.append(f"<div>订单号：<code>{_e(order.order_id)}</code></div>")
-    if order and order.channel == "wechat":
-        lines.append(
-            "<div>请点击下方「打开支付页面」；如果已生成二维码，也可以用微信扫码支付。"
-            "支付页和二维码有时效。</div>"
-        )
-    elif order and order.channel == "alipay":
-        if order.pay_payload:
-            lines.append(
-                "<div><strong>原生 App 下单成功。</strong>请立刻打开手机上的官方 CPP App →"
-                "「我的票单」→「待付款」完成支付；本工具不会自动付款。</div>"
-            )
-        else:
-            lines.append("<div>请点击下方「打开支付页面」完成支付。</div>")
+    lines.append(
+        "<div>请立刻打开手机官方 CPP App →「我的票单」→「待付款」核对场次并完成支付；本工具不会自动付款。</div>"
+    )
     if order:
         lines.append(f"<div>支付方式：{_e(PAY_CHANNELS.get(order.channel, order.channel))}</div>")
     lines.append(
-        f"<div>结果可登录 CPP 后在「我的票单」查看："
-        f"<a href='{_e(USER_TICKETS_URL)}' target='_blank'>打开我的票单</a></div>"
+        f"<div>网页端核对：<a href='{_e(USER_TICKETS_URL)}' target='_blank'>打开 CPP 我的票单 ↗</a></div>"
     )
     lines.append("</div>")
     return "".join(lines)
 
 
-def _poll_run() -> tuple[str, str, str, Any, Any, Any]:
-    snapshot = RUNNER.snapshot()
+def _poll_signature(snapshot: RunnerSnapshot) -> tuple[str, int, str]:
     result = snapshot.result
-    qr_image = gr.update(visible=False)
-    pay_button = gr.update(visible=False)
-    order_button = gr.update(visible=False)
-    if result and result.success:
-        if result.qr_path and Path(result.qr_path).is_file():
-            qr_image = gr.update(value=result.qr_path, visible=True)
-        if result.pay_url or (result.pay_html_path and Path(result.pay_html_path).is_file()):
-            pay_button = gr.update(visible=True)
-        if result.order_id:
-            order_button = gr.update(visible=True)
+    result_sig = (
+        f"{result.state}:{result.success}:{result.order_id}:{result.message}"
+        if result is not None
+        else ""
+    )
+    return (snapshot.state, len(snapshot.logs), result_sig)
+
+
+def _poll_run(last_sig: tuple[str, int, str] | None) -> tuple[Any, Any, Any, tuple[str, int, str]]:
+    snapshot = RUNNER.snapshot()
+    sig = _poll_signature(snapshot)
+    if sig == last_sig:
+        return gr.update(), gr.update(), gr.update(), sig
+    result = snapshot.result
     return (
         _status_html(snapshot.state, result),
         _result_html(result),
         snapshot.logs,
-        qr_image,
-        pay_button,
-        order_button,
+        sig,
     )
 
 
-def _open_pay_page() -> str:
-    result = RUNNER.snapshot().result
-    if not result or not (result.pay_url or result.pay_html_path):
-        return (
-            "⚠️ 当前没有可打开的支付页面。"
-            "支付页只会在**本轮成功下单后**生成；"
-            "如果你已经下过单，请到 CPP「我的票单」继续支付。"
-        )
-    if result.pay_url:
-        webbrowser.open(result.pay_url)
-        return "已尝试用默认浏览器打开支付页面；如果没有弹出，请到 CPP「我的票单」继续支付。"
-    path = Path(result.pay_html_path)
-    if not path.is_file():
-        return "⚠️ 付款页文件不存在，可能已过期；请到 CPP「我的票单」继续支付。"
-    webbrowser.open(path.resolve().as_uri())
-    return "已尝试用默认浏览器打开支付页面；如果没有弹出，请到 CPP「我的票单」继续支付。"
-
-
-def _open_order_page() -> str:
-    result = RUNNER.snapshot().result
-    if not result or not result.order_detail_url:
-        return (
-            "⚠️ 当前没有可打开的订单。"
-            "订单按钮只会在**本轮成功下单后**出现；如需查看旧订单，请打开 CPP「我的票单」。"
-        )
-    webbrowser.open(result.order_detail_url)
-    return "已尝试在默认浏览器打开订单页面。"
-
-
-def _clear_payment_ui() -> tuple[Any, Any, Any, Any, str]:
-    """Hide payment artifacts from the previous run when a new run starts."""
-
+def _on_page_load() -> tuple[Any, ...]:
+    creds = STORE.load()
+    notify_cfg = STORE.load_notification_config()
+    snapshot = RUNNER.snapshot()
+    result = snapshot.result
     return (
-        gr.update(value=None, visible=False),
-        gr.update(visible=False),
-        gr.update(visible=False),
-        "",
-        "",
+        _header_html(creds),
+        _account_html(creds),
+        _status_html(snapshot.state, result),
+        _result_html(result),
+        snapshot.logs,
+        _poll_signature(snapshot),
+        _notify_summary_html(notify_cfg),
+        notify_cfg.local_enabled,
+        notify_cfg.sound,
+        list(notify_cfg.events),
+        notify_cfg.ntfy_url,
+        notify_cfg.ntfy_username,
+        notify_cfg.ntfy_password,
+        notify_cfg.bark_token,
+        notify_cfg.serverchan_key,
+        notify_cfg.pushplus_token,
+        notify_cfg.telegram_bot_token,
+        notify_cfg.telegram_chat_id,
+        notify_cfg.telegram_http_proxy,
     )
 
 
@@ -1060,59 +1130,26 @@ def _clear_payment_ui() -> tuple[Any, Any, Any, Any, str]:
 def _guide_markdown() -> str:
     data_path = _e(STORE.root)
     return f"""
-## 使用步骤
+## 快速使用
 
-1. **登录（原生 App 短信，推荐）**：在下方「原生 App 短信登录」输入大陆手机号，先点「发送原生验证码」，
-   收到短信后输入并点「原生 App 短信登录」。流程按本人 iOS 抓包实现：初始化匿名设备会话、原生发送验证码、
-   原生短信登录并校验账号，Cookie 只保存在本机。不要连续点击发送。
-   也可在终端运行 `./cpp-app import-har <抓包.har>` 导入已有抓包；旧网页密码/Cookie 登录保留作备用，
-   若与原生网关不兼容请改用原生短信或 HAR 导入，不要反复尝试。
-2. **加载活动**：在「活动与票档」粘贴 CPP 活动链接或活动 ID，点击「加载活动与票档」。
-   支持形如 `https://cp.allcpp.cn/#/ticket/detail?event=7454` 或
-   `https://www.allcpp.cn/allcpp/event/eventMain.do?eventMainId=7454` 的链接。
-3. **选择票档与购票人**：选择票档和数量，刷新并勾选实名购票人。需要实名的票档，
-   勾选人数必须等于购票数量；开售后通常不能修改观演人。确认后可在本页底部点击
-   「导出当前配置（JSON）」保存一份配置。
-4. **开始抢票**：确认开售时间（自动从票档信息填入，按北京时间 UTC+8 解释），
-   支付方式固定为原生 App 的支付宝下单，点击「开始抢票」。也可以在「开始抢票」页顶部导入之前导出的 JSON 配置，
-   导入后先核对概要，再点击开始。
-5. **支付**：成功后立刻打开手机官方 CPP App →「我的票单」→「待付款」核对并付款。
-   **本工具不会自动付款，也不会代做支付链接转换。**
+1. **登录账号**：进入「账号与通知」，输入大陆手机号 → 点击「发送验证码」→ 填入 6 位验证码 → 点击「原生 App 登录」。
+   如果已有 iOS 抓包，可展开「备用导入」直接上传 `.har` 文件或粘贴浏览器 Cookie。
+2. **选择场次与票档**：回到「抢票工作台」，粘贴活动 ID（如 `7454`）或活动链接并加载；选择票档、数量，刷新并勾选实名购票人（勾选顺序即提交顺序）。
+3. **核对并启动**：确认右侧「待下单核对」卡片中的金额与实名人数无误，设置开售时间（北京时间 UTC+8）、重试间隔与开售前复检秒数，提前 5–10 分钟点击「开始抢票」。
+4. **手动付款**：下单成功后本工具会自动停止并发送通知，**请立刻打开手机官方 CPP App →「我的票单」→「待付款」完成支付**。
 
-## 两种运行方式
+## 运行模式与开售复检
 
-- **开售瞬间直接下单重试（默认勾选）**：到达开售时间后直接高频提交订单，
-  适合已经知道准确开售时间的热门票。
-- **取消勾选**：持续刷新票档余票，检测到余票足够时才提交订单，适合蹲回流票。
+- **开售瞬间直接提交（默认）**：到点直接按间隔提交订单，适合已知准确开售时间的预售。
+- **取消勾选（回流/捡漏模式）**：持续轮询票档余票，接口确认已开售且余票足够时才提交订单。
+- **开售前复检（默认提前 {DEFAULT_WARMUP_SECONDS} 秒）**：到点前自动复查官方票档与开售时间，若官方推迟则自动顺延；手动填写的二开时间不会被旧接口时间改回。设为 `0` 可关闭。
 
-## 重要提醒
+## 注意事项
 
-- 本工具是非官方辅助工具，仅供个人学习与自用；不得用于代抢、倒卖、商业化或违法用途。
-  使用前请确认遵守 AllCPP 与活动主办方的规则。
-- **不会绕过校验**：遇到人机校验、答题、限流或账号风控时，工具会停止并提示人工处理；
-  请到官网/App 完成验证后再试。
-- 下单成功后请在订单关闭前自行付款；支付二维码/链接有时效。
-- 请求频率越高不等于越稳。默认间隔 {DEFAULT_INTERVAL_MS}ms，请根据网络情况适当调大。
-- 如果下单请求发生网络中断或返回不确定结果，程序会停止重试，避免重复订单；请先到
-  「我的票单 → 待付款」核实。
-- 登录态与配置只保存在本机：`{data_path}`。Cookie、token 等同于账号密码，请勿分享。
-- 部分活动要求账号先完成答题、实名认证或在 APP 中添加购票人；这些步骤需在官方渠道完成。
-- 活动接口可能随平台更新而变化。
-
-## 常见问题
-
-- **提示登录态失效**：重新登录或重新导入 Cookie；Cookie 过期时间由平台决定。
-- **加载活动失败**：确认活动 ID 和链接正确；若是新活动，可能尚未公布票档。
-- **没有购票人**：先在 CPP 官网/App 的「购票人管理」中添加实名信息，再点击刷新。
-- **下单提示需要实名**：勾选人数与购票数量不一致，或账号未添加所需观演人。
-- **需要答题**：请先到 CPP 官网/App 完成答题，账号状态变为正式用户后再抢票。
-- **原生 App 下单成功但没看到订单**：立刻到官方 CPP App 的「待付款」刷新核实；若请求结果
-  不确定，不要重复运行，先核对订单。
-
-## 关于
-
-本项目基于 [biliTickerBuy](https://github.com/mikumifa/biliTickerBuy) 及其 fork `b_ticket`
-的界面与打包思路，并参考 `xiaomang-ticket` 的跨平台结构重构为 AllCPP 同人站版本。
+- 本工具为非官方辅助工具，仅供个人学习与自用，请遵守 AllCPP 与主办方规则。
+- **不绕过验证、不代付款**：遇到人机校验或答题会立即停止；遇到 5xx / 读超时 / 结果不确定时会立即停止以防重复下单，请先去官方 App「待付款」核实。
+- 登录态与配置仅保存在本机：`{data_path}`（权限 `0600`），请勿分享给他人。
+- 同一账号/票档不要在网页与命令行同时运行。
 """
 
 
@@ -1128,427 +1165,429 @@ def ui_cmd(
     """Build and launch the Gradio interface."""
 
     settings = STORE.load_settings()
+    notify_cfg = STORE.load_notification_config()
     initial_event = str(settings.get("event") or "")
-    initial_quantity = int(settings.get("quantity") or 1)
-    initial_interval = int(settings.get("interval_ms") or DEFAULT_INTERVAL_MS)
-    initial_duration = int(settings.get("duration_minutes") or DEFAULT_DURATION_MINUTES)
-    initial_channel = "alipay"
+    initial_quantity = _safe_int(settings.get("quantity"), 1, minimum=1, maximum=4)
+    initial_interval = _safe_int(
+        settings.get("interval_ms"),
+        DEFAULT_INTERVAL_MS,
+        minimum=MIN_INTERVAL_MS,
+        maximum=MAX_INTERVAL_MS,
+    )
+    initial_duration = _safe_int(
+        settings.get("duration_minutes"),
+        DEFAULT_DURATION_MINUTES,
+        minimum=1,
+        maximum=MAX_DURATION_MINUTES,
+    )
+    initial_warmup = _safe_int(
+        settings.get("warmup_seconds"),
+        DEFAULT_WARMUP_SECONDS,
+        minimum=0,
+        maximum=MAX_WARMUP_SECONDS,
+    )
     initial_start_time = str(settings.get("start_time") or "")
     icon_path = resource_path("assets", "icon.png")
     favicon = str(icon_path) if icon_path.is_file() else None
     asset_styles = resource_path("assets", "style.css")
 
     with gr.Blocks(title=APP_NAME) as demo:
-        gr.HTML(_hero_html())
+        header_html = gr.HTML(_header_html())
+
         with gr.Tabs(elem_id="cpp-main-tabs", elem_classes="cpp-top-tabs"):
             # ------------------------------------------------------------------
-            with gr.Tab("账号登录", id="account"):
-                with gr.Column(elem_classes=["cpp-panel"]):
-                    gr.Markdown("### 当前账号")
-                    account_html = gr.HTML(_account_html())
-                    gr.Markdown(
-                        "登录态只保存在本机凭据文件中，不会上传到第三方服务。"
-                        "请勿分享 Cookie/token，也不要在公共电脑上保存。"
-                    )
-                    gr.Markdown(
-                        "#### 原生 App 短信登录（推荐）\n"
-                        "按本人抓包中的 iOS App 流程：初始化匿名设备会话 → 发送原生短信验证码 → 短信登录并校验账号。"
-                        " 不破解人机校验；收不到验证码时请检查手机号或稍后再试，不要连续点击。"
-                    )
-                    with gr.Row():
-                        with gr.Column(scale=1):
+            with gr.Tab("抢票工作台", id="workbench"):
+                tickets_state = gr.State({})
+                poll_sig_state = gr.State(None)
+
+                with gr.Row(elem_classes="cpp-workbench"):
+                    # Left column: event, ticket & purchasers
+                    with gr.Column(scale=5, elem_classes=["cpp-panel"]):
+                        gr.Markdown("### 1. 场次与票档", elem_classes="cpp-section-title")
+                        with gr.Row():
+                            event_input = gr.Textbox(
+                                label="活动链接或 ID",
+                                value=initial_event,
+                                placeholder="7454 或 https://cp.allcpp.cn/#/ticket/detail?event=7454",
+                                scale=4,
+                            )
+                            load_button = gr.Button(
+                                "加载活动",
+                                variant="primary",
+                                elem_classes="cpp-primary-btn",
+                                scale=1,
+                            )
+                        event_feedback = gr.Markdown("")
+                        event_info = gr.HTML(
+                            "<div class='cpp-event-card cpp-event-card--empty'>"
+                            "粘贴活动链接或 ID 后点击「加载活动」。"
+                            "</div>"
+                        )
+                        with gr.Row():
+                            ticket_dropdown = gr.Dropdown(
+                                label="票档",
+                                choices=[],
+                                value=None,
+                                interactive=True,
+                                scale=3,
+                            )
+                            quantity = gr.Number(
+                                label="数量",
+                                value=initial_quantity,
+                                minimum=1,
+                                maximum=4,
+                                precision=0,
+                                scale=1,
+                            )
+                        ticket_note = gr.HTML("")
+                        with gr.Row():
+                            purchaser_dropdown = gr.CheckboxGroup(
+                                label="实名购票人（按勾选顺序提交）",
+                                choices=[],
+                                value=[],
+                                scale=4,
+                            )
+                            refresh_purchasers_button = gr.Button(
+                                "刷新购票人",
+                                variant="secondary",
+                                scale=1,
+                            )
+                        purchaser_info = gr.Markdown("登录后可读取常用购票人。")
+
+                    # Right column: run settings, controls & live logs
+                    with gr.Column(scale=6, elem_classes=["cpp-panel"]):
+                        gr.Markdown("### 2. 开售策略与执行", elem_classes="cpp-section-title")
+                        order_summary = gr.HTML(_order_summary_html({}, None, initial_quantity, []))
+                        with gr.Row():
+                            start_time_input = gr.Textbox(
+                                label="开售时间（北京时间 UTC+8）",
+                                value=initial_start_time,
+                                placeholder="2026-12-24 20:00:00；留空按票档时间或立即运行",
+                                scale=3,
+                            )
+                            submit_at_start_input = gr.Checkbox(
+                                label="开售瞬间直接提交",
+                                value=bool(settings.get("submit_at_start", True)),
+                                info="取消勾选则先轮询余票（回流模式）",
+                                scale=2,
+                            )
+                        with gr.Row():
+                            interval_input = gr.Number(
+                                label="重试间隔 (ms)",
+                                value=initial_interval,
+                                minimum=MIN_INTERVAL_MS,
+                                maximum=MAX_INTERVAL_MS,
+                                precision=0,
+                            )
+                            duration_input = gr.Number(
+                                label="最长运行 (分钟)",
+                                value=initial_duration,
+                                minimum=1,
+                                maximum=MAX_DURATION_MINUTES,
+                                precision=0,
+                            )
+                            warmup_input = gr.Number(
+                                label="开售前复检 (秒)",
+                                value=initial_warmup,
+                                minimum=0,
+                                maximum=MAX_WARMUP_SECONDS,
+                                precision=0,
+                            )
+                        with gr.Row():
+                            start_button = gr.Button(
+                                "开始抢票",
+                                variant="primary",
+                                size="lg",
+                                elem_classes="cpp-primary-btn",
+                            )
+                            stop_button = gr.Button(
+                                "停止",
+                                variant="stop",
+                                size="lg",
+                                elem_classes="cpp-stop-btn",
+                            )
+                        run_feedback = gr.Markdown("")
+                        run_status = gr.HTML(_status_html("idle", None))
+                        result_html = gr.HTML("")
+                        log_box = gr.Textbox(
+                            label="运行日志",
+                            value="",
+                            lines=13,
+                            max_lines=22,
+                            interactive=False,
+                            autoscroll=True,
+                            elem_classes="cpp-log",
+                            placeholder="启动抢票后，实时日志会显示在这里…",
+                        )
+
+            # ------------------------------------------------------------------
+            with gr.Tab("账号与通知", id="account"):
+                with gr.Row(elem_classes="cpp-workbench"):
+                    with gr.Column(scale=6, elem_classes=["cpp-panel"]):
+                        gr.Markdown("### 账号会话", elem_classes="cpp-section-title")
+                        account_html = gr.HTML(_account_html())
+                        with gr.Row():
+                            verify_account_button = gr.Button("刷新校验登录态", variant="secondary")
+                            logout_button = gr.Button("退出登录", variant="secondary")
+
+                        gr.Markdown("#### 原生 App 短信登录（推荐）")
+                        with gr.Row():
                             sms_phone = gr.Textbox(
-                                label="手机号",
-                                placeholder="中国大陆手机号",
+                                label="中国大陆手机号",
+                                placeholder="11 位手机号",
+                                scale=3,
+                            )
+                            send_sms_button = gr.Button(
+                                "发送验证码",
+                                variant="secondary",
+                                scale=1,
+                            )
+                        with gr.Row():
+                            sms_code = gr.Textbox(
+                                label="短信验证码",
+                                placeholder="6 位验证码",
+                                scale=3,
+                            )
+                            sms_login_button = gr.Button(
+                                "原生 App 登录",
+                                variant="primary",
+                                elem_classes="cpp-primary-btn",
+                                scale=1,
+                            )
+                        auth_feedback = gr.Markdown("")
+
+                        with gr.Accordion("备用方式：导入 HAR 抓包 / 浏览器 Cookie", open=False):
+                            gr.Markdown("**方式 A：导入 Stream HAR 抓包（推荐备用）**")
+                            har_file_input = gr.File(
+                                label="选择或拖入 .har 抓包文件",
+                                file_types=[".har"],
+                                type="filepath",
+                            )
+                            gr.Markdown(
+                                f"**方式 B：粘贴浏览器 Cookie**（先在 [{LOGIN_URL}]({LOGIN_URL}) 登录，"
+                                "复制 `token` 与 `JSESSIONID`）"
+                            )
+                            cookie_input = gr.Textbox(
+                                label="Cookie 字符串或 JSON",
+                                placeholder="token=...; JSESSIONID=...",
+                                lines=2,
+                            )
+                            import_cookie_button = gr.Button(
+                                "导入并校验 Cookie",
+                                variant="secondary",
+                            )
+
+                    with gr.Column(scale=5, elem_classes=["cpp-panel"]):
+                        gr.Markdown("### 结果通知设置", elem_classes="cpp-section-title")
+                        notify_summary = gr.HTML(_notify_summary_html(notify_cfg))
+                        with gr.Row():
+                            notify_local_input = gr.Checkbox(
+                                label="开启本机通知",
+                                value=notify_cfg.local_enabled,
+                            )
+                            notify_sound_input = gr.Checkbox(
+                                label="播放提示音（macOS Glass）",
+                                value=notify_cfg.sound,
+                            )
+                        notify_events_input = gr.CheckboxGroup(
+                            label="触发通知的事件",
+                            choices=_NOTIFY_EVENT_CHOICES,
+                            value=list(notify_cfg.events),
+                        )
+                        gr.Markdown("#### ntfy 远程推送")
+                        ntfy_url_input = gr.Textbox(
+                            label="ntfy Topic URL",
+                            value=notify_cfg.ntfy_url,
+                            placeholder="https://ntfy.sh/你的私有topic（留空则不启用）",
+                        )
+                        with gr.Row():
+                            ntfy_user_input = gr.Textbox(
+                                label="ntfy 用户名（可选）",
+                                value=notify_cfg.ntfy_username,
+                                placeholder="公开 topic 可留空",
+                            )
+                            ntfy_pass_input = gr.Textbox(
+                                label="ntfy 密码（可选）",
+                                value=notify_cfg.ntfy_password,
+                                type="password",
+                                placeholder="公开 topic 可留空",
+                            )
+                        with gr.Accordion(
+                            "其他远程推送（Bark / Server酱 / PushPlus / Telegram）",
+                            open=False,
+                        ):
+                            bark_token_input = gr.Textbox(
+                                label="Bark Key 或自建地址",
+                                value=notify_cfg.bark_token,
+                                type="password",
+                                placeholder="留空不启用",
+                            )
+                            serverchan_key_input = gr.Textbox(
+                                label="Server酱 Turbo SendKey",
+                                value=notify_cfg.serverchan_key,
+                                type="password",
+                                placeholder="留空不启用",
+                            )
+                            pushplus_token_input = gr.Textbox(
+                                label="PushPlus Token",
+                                value=notify_cfg.pushplus_token,
+                                type="password",
+                                placeholder="留空不启用",
                             )
                             with gr.Row():
-                                sms_code = gr.Textbox(label="验证码", placeholder="6 位验证码")
-                                send_sms_button = gr.Button("发送原生验证码", variant="secondary")
-                            sms_login_button = gr.Button(
-                                "原生 App 短信登录",
+                                tg_token_input = gr.Textbox(
+                                    label="Telegram Bot Token",
+                                    value=notify_cfg.telegram_bot_token,
+                                    type="password",
+                                    placeholder="留空不启用",
+                                )
+                                tg_chat_input = gr.Textbox(
+                                    label="Telegram Chat ID",
+                                    value=notify_cfg.telegram_chat_id,
+                                    placeholder="需与 Bot Token 同时填写",
+                                )
+                            tg_proxy_input = gr.Textbox(
+                                label="Telegram 代理（可选）",
+                                value=notify_cfg.telegram_http_proxy,
+                                placeholder="例如 http://127.0.0.1:7890",
+                            )
+                        with gr.Row():
+                            notify_save_button = gr.Button(
+                                "保存通知设置",
                                 variant="primary",
                                 elem_classes="cpp-primary-btn",
                             )
-                        with gr.Column(scale=1):
-                            gr.Markdown("#### 账号密码登录（旧网页备用）")
-                            login_account = gr.Textbox(
-                                label="手机号 / 邮箱 / 账号",
-                                placeholder="用于登录 AllCPP 的账号",
-                            )
-                            login_password = gr.Textbox(
-                                label="密码",
-                                type="password",
-                                placeholder="AllCPP 登录密码",
-                            )
-                            password_button = gr.Button(
-                                "旧网页账号密码登录",
+                            notify_test_button = gr.Button(
+                                "保存并发送测试通知",
                                 variant="secondary",
                             )
-                    sms_feedback = gr.Markdown("")
-                    password_feedback = gr.Markdown("")
-
-                    with gr.Accordion("导入浏览器 Cookie（登录受限时使用）", open=False):
-                        gr.Markdown(
-                            f"先在浏览器登录 [{LOGIN_URL}]({LOGIN_URL})，"
-                            "打开开发者工具 → Application/Storage → Cookies → `cp.allcpp.cn`，"
-                            "复制 `token` 与 `JSESSIONID`。也可以直接粘贴整段 `Cookie` 请求头。"
-                        )
-                        cookie_input = gr.Textbox(
-                            label="Cookie 字符串",
-                            placeholder="token=...; JSESSIONID=...",
-                            lines=3,
-                        )
-                        import_cookie_button = gr.Button(
-                            "导入并校验 Cookie",
-                            variant="primary",
-                            elem_classes="cpp-primary-btn",
-                        )
-                        cookie_feedback = gr.Markdown("")
-
-                    with gr.Row():
-                        logout_button = gr.Button("退出登录", variant="secondary")
-
-                    gr.Markdown("### 登录态文件（跨设备迁移）")
-                    with gr.Row():
-                        export_login_button = gr.Button("导出登录态", variant="secondary")
-                        import_login_file = gr.File(
-                            label="导入登录态（JSON）",
-                            file_types=[".json"],
-                            type="filepath",
-                            scale=2,
-                        )
-                    export_login_file = gr.File(
-                        label="导出的登录态文件",
-                        visible=False,
-                    )
-                    login_file_feedback = gr.Markdown(
-                        "登录态文件包含 Cookie/token，等同于账号密码。仅限本人可信设备之间迁移，"
-                        "勿分享；导入时会先向 AllCPP 校验。"
-                    )
-
-            # ------------------------------------------------------------------
-            with gr.Tab("活动与票档", id="event"):
-                with gr.Column(elem_classes=["cpp-panel"]):
-                    gr.Markdown("### 加载活动")
-                    with gr.Row():
-                        event_input = gr.Textbox(
-                            label="CPP 活动链接 / 活动 ID",
-                            value=initial_event,
-                            placeholder="7454 或 https://cp.allcpp.cn/#/ticket/detail?event=7454",
-                            scale=3,
-                        )
-                        load_button = gr.Button(
-                            "加载活动与票档",
-                            variant="primary",
-                            elem_classes="cpp-primary-btn",
-                        )
-                    event_feedback = gr.Markdown("")
-                    event_info = gr.HTML(
-                        "<div class='cpp-event-card cpp-event-card--empty'>"
-                        "尚未加载活动。粘贴活动链接或 ID 后点击「加载活动与票档」。"
-                        "</div>"
-                    )
-                    gr.Markdown("### 票档与购票人")
-                    with gr.Row():
-                        ticket_dropdown = gr.Dropdown(
-                            label="票档",
-                            choices=[],
-                            value=None,
-                            interactive=True,
-                            scale=3,
-                        )
-                        quantity = gr.Number(
-                            label="购买数量",
-                            value=initial_quantity,
-                            minimum=1,
-                            maximum=4,
-                            precision=0,
-                            scale=1,
-                        )
-                    ticket_note = gr.HTML("")
-                    with gr.Row():
-                        purchaser_dropdown = gr.CheckboxGroup(
-                            label="实名购票人（按选择顺序使用）",
-                            choices=[],
-                            value=[],
-                            scale=4,
-                        )
-                        refresh_purchasers_button = gr.Button(
-                            "刷新购票人",
-                            variant="secondary",
-                            scale=1,
-                        )
-                    purchaser_info = gr.Markdown("登录后可读取常用购票人。")
-                    tickets_state = gr.State({})
-                    gr.Markdown(
-                        "<div class='cpp-note'>加载活动后，请在票档下拉框中选择票档。"
-                        "票档余票与开售信息来自 AllCPP；当需要实名时，勾选人数必须等于购买数量。</div>"
-                    )
-                    gr.Markdown("### 导出配置")
-                    with gr.Row():
-                        export_config_button = gr.Button(
-                            "导出当前配置（JSON）",
-                            variant="secondary",
-                        )
-                        export_config_file = gr.File(
-                            label="导出的配置",
-                            visible=False,
-                        )
-                    export_config_feedback = gr.Markdown(
-                        "导出当前活动、票档、数量、购票人 ID 与开售/重试设置，"
-                        "方便备份或换机使用。配置不包含登录 Cookie/token。"
-                    )
-
-            # ------------------------------------------------------------------
-            with gr.Tab("开始抢票", id="run"):
-                with gr.Column(elem_classes=["cpp-panel"]):
-                    gr.Markdown("### 导入抢票配置")
-                    with gr.Row():
-                        import_config_file = gr.File(
-                            label="导入抢票配置（JSON）",
-                            file_types=[".json"],
-                            type="filepath",
-                            scale=2,
-                        )
-                        import_config_summary = gr.Markdown(
-                            "选择从「活动与票档」导出的 JSON 配置文件。导入后会回填活动、票档、"
-                            "数量、购票人、开售时间与重试设置，**不会自动开始抢票**。",
-                            scale=3,
-                        )
-                    import_config_feedback = gr.Markdown("")
-                    gr.Markdown("### 开售与重试设置")
-                    with gr.Row():
-                        start_time_input = gr.Textbox(
-                            label="开售时间（北京时间）",
-                            value=initial_start_time,
-                            placeholder="2026-12-23 18:00:00；留空则使用票档开售时间或立即运行",
-                            scale=2,
-                        )
-                        interval_input = gr.Number(
-                            label="重试间隔（毫秒）",
-                            value=initial_interval,
-                            minimum=250,
-                            maximum=5000,
-                            precision=0,
-                        )
-                        duration_input = gr.Number(
-                            label="最长运行（分钟）",
-                            value=initial_duration,
-                            minimum=1,
-                            maximum=MAX_DURATION_MINUTES,
-                            precision=0,
-                        )
-                    with gr.Row():
-                        payment_channel_input = gr.Radio(
-                            label="支付方式",
-                            choices=[
-                                ("原生 App 支付宝下单（创建订单后在官方 App 手动付款）", "alipay"),
-                            ],
-                            value=initial_channel,
-                        )
-                        submit_at_start_input = gr.Checkbox(
-                            label="开售瞬间直接下单重试",
-                            value=bool(settings.get("submit_at_start", True)),
-                            info="勾选后到达开售时间直接提交订单；取消勾选则先查余票，有票才下单。",
-                        )
-                    with gr.Row():
-                        start_button = gr.Button(
-                            "开始抢票",
-                            variant="primary",
-                            size="lg",
-                            elem_classes="cpp-primary-btn",
-                        )
-                        stop_button = gr.Button(
-                            "停止",
-                            variant="stop",
-                            size="lg",
-                            elem_classes="cpp-stop-btn",
-                        )
-                    run_feedback = gr.Markdown("")
-                    gr.Markdown(
-                        "<div class='cpp-warning'>开售时间按北京时间（UTC+8）计算。"
-                        "下单成功后本工具会停止继续下单；请立刻到官方 CPP App「待付款」完成支付；本工具不会自动付款。"
-                        "如果下单请求结果不确定，程序会停止以免重复下单。</div>"
-                    )
-                run_status = gr.HTML(_status_html("idle", None))
-                result_html = gr.HTML("")
-                with gr.Row():
-                    qr_image = gr.Image(
-                        label="微信支付二维码",
-                        type="filepath",
-                        visible=False,
-                        height=320,
-                        elem_classes="cpp-qr",
-                    )
-                    open_pay_button = gr.Button(
-                        "打开支付页面",
-                        variant="primary",
-                        visible=False,
-                        elem_classes="cpp-primary-btn",
-                    )
-                    open_order_button = gr.Button(
-                        "打开待付款订单",
-                        variant="secondary",
-                        visible=False,
-                    )
-                payment_feedback = gr.Markdown(
-                    "支付页只会在**本轮成功下单后**生成；旧订单请使用 CPP「我的票单」。"
-                )
-                with gr.Column(elem_classes=["cpp-panel"]):
-                    gr.Markdown("### 运行日志")
-                    log_box = gr.Textbox(
-                        label="",
-                        value="",
-                        lines=16,
-                        max_lines=24,
-                        interactive=False,
-                        autoscroll=True,
-                        elem_classes="cpp-log",
-                        show_label=False,
-                    )
+                        notify_feedback = gr.Markdown("")
 
             # ------------------------------------------------------------------
             with gr.Tab("使用说明", id="guide"):
-                gr.Markdown(_guide_markdown(), elem_classes="cpp-tips")
+                with gr.Column(elem_classes=["cpp-panel"]):
+                    gr.Markdown(_guide_markdown(), elem_classes="cpp-tips")
 
         gr.HTML(
             "<div class='cpp-footer'>"
-            "CPP抢票助手 · 非官方工具 · 仅供个人学习与自用 · "
-            "请遵守平台规则和当地法律"
+            "CPP抢票助手 · 原生 App 协议 · 非官方工具，仅供个人学习与自用"
             "</div>"
         )
 
         # ------------------------------------------------------------------
-        # event wiring
+        # event wiring: account & notifications
         # ------------------------------------------------------------------
-        password_button.click(
-            fn=_login_password,
-            inputs=[login_account, login_password],
-            outputs=[account_html, password_feedback, login_password],
-        )
         send_sms_button.click(
             fn=_send_sms,
             inputs=[sms_phone],
-            outputs=[sms_feedback],
+            outputs=[auth_feedback],
         )
         sms_login_button.click(
             fn=_login_sms,
             inputs=[sms_phone, sms_code],
-            outputs=[account_html, sms_feedback, sms_code],
+            outputs=[header_html, account_html, auth_feedback, sms_code],
+        )
+        sms_code.submit(
+            fn=_login_sms,
+            inputs=[sms_phone, sms_code],
+            outputs=[header_html, account_html, auth_feedback, sms_code],
+        )
+        har_file_input.change(
+            fn=_import_har_file,
+            inputs=[har_file_input],
+            outputs=[header_html, account_html, auth_feedback],
         )
         import_cookie_button.click(
             fn=_import_cookie,
             inputs=[cookie_input],
-            outputs=[account_html, cookie_feedback, cookie_input],
+            outputs=[header_html, account_html, auth_feedback, cookie_input],
+        )
+        verify_account_button.click(
+            fn=_verify_account,
+            inputs=None,
+            outputs=[header_html, account_html, auth_feedback],
         )
         logout_button.click(
             fn=_logout,
             inputs=None,
             outputs=[
+                header_html,
                 account_html,
-                password_feedback,
+                auth_feedback,
                 purchaser_dropdown,
                 purchaser_info,
             ],
         )
-        export_login_button.click(
-            fn=_export_login_state,
-            inputs=None,
-            outputs=[export_login_file, login_file_feedback],
+        notify_inputs = [
+            notify_local_input,
+            notify_sound_input,
+            notify_events_input,
+            ntfy_url_input,
+            ntfy_user_input,
+            ntfy_pass_input,
+            bark_token_input,
+            serverchan_key_input,
+            pushplus_token_input,
+            tg_token_input,
+            tg_chat_input,
+            tg_proxy_input,
+        ]
+        notify_save_button.click(
+            fn=_save_notification_settings,
+            inputs=notify_inputs,
+            outputs=[notify_summary, notify_feedback],
         )
-        import_login_file.change(
-            fn=_import_login_file,
-            inputs=[import_login_file],
-            outputs=[account_html, login_file_feedback],
+        notify_test_button.click(
+            fn=_test_notification,
+            inputs=notify_inputs,
+            outputs=[notify_summary, notify_feedback],
         )
 
-        load_button.click(
-            fn=_load_event,
-            inputs=[
-                event_input,
-                ticket_dropdown,
-                quantity,
-                purchaser_dropdown,
-            ],
-            outputs=[
-                event_info,
-                ticket_dropdown,
-                quantity,
-                start_time_input,
-                purchaser_dropdown,
-                ticket_note,
-                tickets_state,
-                purchaser_info,
-                event_feedback,
-            ],
-        )
-        event_input.submit(
-            fn=_load_event,
-            inputs=[
-                event_input,
-                ticket_dropdown,
-                quantity,
-                purchaser_dropdown,
-            ],
-            outputs=[
-                event_info,
-                ticket_dropdown,
-                quantity,
-                start_time_input,
-                purchaser_dropdown,
-                ticket_note,
-                tickets_state,
-                purchaser_info,
-                event_feedback,
-            ],
-        )
+        # ------------------------------------------------------------------
+        # event wiring: workbench
+        # ------------------------------------------------------------------
+        load_outputs = [
+            event_info,
+            ticket_dropdown,
+            quantity,
+            start_time_input,
+            purchaser_dropdown,
+            ticket_note,
+            tickets_state,
+            order_summary,
+            purchaser_info,
+            event_feedback,
+        ]
+        load_inputs = [
+            event_input,
+            ticket_dropdown,
+            quantity,
+            purchaser_dropdown,
+        ]
+        load_button.click(fn=_load_event, inputs=load_inputs, outputs=load_outputs)
+        event_input.submit(fn=_load_event, inputs=load_inputs, outputs=load_outputs)
+
         ticket_dropdown.change(
             fn=_on_ticket_change,
-            inputs=[ticket_dropdown, quantity, tickets_state],
-            outputs=[ticket_note, quantity, start_time_input],
+            inputs=[ticket_dropdown, quantity, purchaser_dropdown, tickets_state],
+            outputs=[ticket_note, quantity, start_time_input, order_summary],
+        )
+        quantity.change(
+            fn=_refresh_summary,
+            inputs=[ticket_dropdown, quantity, purchaser_dropdown, tickets_state],
+            outputs=[order_summary],
+            show_progress="hidden",
+        )
+        purchaser_dropdown.change(
+            fn=_refresh_summary,
+            inputs=[ticket_dropdown, quantity, purchaser_dropdown, tickets_state],
+            outputs=[order_summary],
+            show_progress="hidden",
         )
         refresh_purchasers_button.click(
             fn=_refresh_purchasers,
-            inputs=[event_input, ticket_dropdown, purchaser_dropdown],
+            inputs=[purchaser_dropdown],
             outputs=[purchaser_dropdown, purchaser_info],
-        )
-        export_config_button.click(
-            fn=_export_config,
-            inputs=[
-                event_input,
-                ticket_dropdown,
-                quantity,
-                purchaser_dropdown,
-                start_time_input,
-                interval_input,
-                duration_input,
-                payment_channel_input,
-                submit_at_start_input,
-                tickets_state,
-            ],
-            outputs=[export_config_file, export_config_feedback],
-        )
-        import_config_file.change(
-            fn=_import_config,
-            inputs=[import_config_file],
-            outputs=[
-                event_input,
-                event_info,
-                ticket_dropdown,
-                quantity,
-                start_time_input,
-                purchaser_dropdown,
-                ticket_note,
-                tickets_state,
-                purchaser_info,
-                event_feedback,
-                interval_input,
-                duration_input,
-                payment_channel_input,
-                submit_at_start_input,
-                import_config_feedback,
-                import_config_summary,
-            ],
         )
 
         start_button.click(
@@ -1561,65 +1600,47 @@ def ui_cmd(
                 start_time_input,
                 interval_input,
                 duration_input,
-                payment_channel_input,
+                warmup_input,
                 submit_at_start_input,
                 tickets_state,
             ],
-            outputs=[run_feedback],
-        ).then(
-            fn=_clear_payment_ui,
-            inputs=None,
-            outputs=[
-                qr_image,
-                open_pay_button,
-                open_order_button,
-                result_html,
-                payment_feedback,
-            ],
+            outputs=[run_feedback, run_status, result_html, log_box, poll_sig_state],
         )
         stop_button.click(
             fn=_on_stop,
             inputs=None,
             outputs=[run_feedback],
         )
-        open_pay_button.click(
-            fn=_open_pay_page,
-            inputs=None,
-            outputs=[payment_feedback],
-        )
-        open_order_button.click(
-            fn=_open_order_page,
-            inputs=None,
-            outputs=[payment_feedback],
-        )
 
         timer = gr.Timer(0.7, active=True)
         timer.tick(
             fn=_poll_run,
-            inputs=None,
-            outputs=[
-                run_status,
-                result_html,
-                log_box,
-                qr_image,
-                open_pay_button,
-                open_order_button,
-            ],
+            inputs=[poll_sig_state],
+            outputs=[run_status, result_html, log_box, poll_sig_state],
             show_progress="hidden",
         )
         demo.load(
-            fn=_account_html,
+            fn=_on_page_load,
             inputs=None,
-            outputs=[account_html],
+            outputs=[
+                header_html,
+                account_html,
+                run_status,
+                result_html,
+                log_box,
+                poll_sig_state,
+                notify_summary,
+                *notify_inputs,
+            ],
             show_progress="hidden",
         )
 
+    demo.queue(default_concurrency_limit=8)
     if hasattr(demo, "_queue") and demo._queue is not None:
         demo._queue.sleep_when_free = 0.05
         demo._queue.progress_update_sleep_when_free = 0.1
 
     allowed_paths = [str(STORE.root)]
-    demo.queue(default_concurrency_limit=8)
     demo.launch(
         inbrowser=inbrowser,
         server_name=server_name,

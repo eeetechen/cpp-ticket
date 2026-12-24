@@ -241,8 +241,6 @@ class TicketRunner:
             )
         if ticket.realname_auth and len(config.purchaser_ids) != config.count:
             raise CppApiError(f"该票档需要实名观演人，请选择恰好 {config.count} 位购票人")
-        if ticket.realname_auth and not config.purchaser_ids:
-            raise CppApiError("该票档需要实名观演人，请先选择购票人")
         if len(config.purchaser_ids) > config.count:
             raise CppApiError("选择的购票人数量多于购票数量")
 
@@ -329,10 +327,12 @@ class TicketRunner:
             try:
                 receipt = self._attempt(ticket)
             except CppNotStartedError as exc:
+                self._reset_backoff()
                 self._note_error(f"开售检测：{str(exc) or '开票时间未到'}，继续检测")
                 self._sleep_interval()
                 continue
             except CppSoldOutError as exc:
+                self._reset_backoff()
                 self._note_error(f"开售检测：{str(exc) or '当前无票'}，继续重试")
                 self._sleep_interval()
                 continue
@@ -349,6 +349,7 @@ class TicketRunner:
             except CppProtocolError as exc:
                 if exc.uncertain:
                     raise
+                self._reset_backoff()
                 self._note_error(str(exc))
                 self._sleep_interval()
                 continue
@@ -364,6 +365,7 @@ class TicketRunner:
                     raise CppChallengeError(message) from exc
                 if _terminal_error(message):
                     raise
+                self._reset_backoff()
                 self._note_error(message)
                 self._sleep_interval()
                 continue
@@ -638,9 +640,14 @@ class RunManager:
             )
             self._thread.start()
 
-    def stop(self) -> None:
-        self._stop_event.set()
+    def stop(self) -> bool:
+        with self._lock:
+            running = self._thread is not None and self._thread.is_alive()
+            if not running:
+                return False
+            self._stop_event.set()
         self.log("收到停止请求；若下单请求已发出，将等待该请求返回")
+        return True
 
     def _run(self, config: RunConfig, client: CppClient) -> None:
         notifier = None
@@ -657,7 +664,12 @@ class RunManager:
             stop_event=self._stop_event,
             notifier=notifier,
         )
-        result = runner.run()
+        try:
+            result = runner.run()
+        finally:
+            close = getattr(client, "close", None)
+            if callable(close):
+                close()
         with self._lock:
             self._result = result
             self._state = result.state or ("success" if result.success else "failed")

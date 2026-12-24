@@ -2,15 +2,10 @@ from __future__ import annotations
 
 import json
 
-import pytest
-
 from cpp_ticket.models import Credentials
 from cpp_ticket.store import (
     CredentialStore,
-    build_login_export,
-    dump_login_export,
     extract_login_state,
-    load_login_export,
     parse_cookie_string,
 )
 
@@ -67,35 +62,3 @@ def test_credential_store_roundtrip(tmp_path):
     assert restored.user_id == 42
     mode = store.credentials_path.stat().st_mode & 0o777
     assert mode == 0o600
-
-
-def test_login_export_roundtrip(tmp_path):
-    credentials = Credentials(
-        token="tok",
-        account="13800000000",
-        cookies={"JSESSIONID": "sid"},
-        user_id=42,
-        nickname="测试",
-        account_status=1,
-        verified=True,
-    )
-    payload = build_login_export(credentials)
-    assert payload["schema"] == "cpp-ticket/login"
-    path = dump_login_export(tmp_path / "login.json", payload)
-    login = load_login_export(path)
-    assert login["token"] == "tok"
-    assert login["cookies"]["token"] == "tok"
-    assert login["cookies"]["JSESSIONID"] == "sid"
-    assert login["account"] == "13800000000"
-
-
-def test_login_export_requires_login():
-    with pytest.raises(ValueError):
-        build_login_export(Credentials())
-
-
-def test_load_login_export_rejects_wrong_schema(tmp_path):
-    path = tmp_path / "bad.json"
-    path.write_text(json.dumps({"schema": "other"}), encoding="utf-8")
-    with pytest.raises(ValueError):
-        load_login_export(path)

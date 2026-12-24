@@ -205,7 +205,10 @@ class AppAuthClient:
         token = str(payload.get("token") or "")
         if not token:
             raise CppAuthError(message or "登录接口没有返回 token，请稍后重试")
-        cookie_token = json.dumps(token, ensure_ascii=False)
+        if len(token) >= 2 and token.startswith('"') and token.endswith('"'):
+            cookie_token = token
+        else:
+            cookie_token = json.dumps(token, ensure_ascii=False)
         cookies = self._session_cookies()
         cookies["token"] = cookie_token
         return Credentials(
@@ -243,6 +246,12 @@ class AppAuthClient:
             self.session.close()
         except Exception:
             pass
+
+    def __enter__(self) -> AppAuthClient:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
 
     def __repr__(self) -> str:
         return f"AppAuthClient(app_version={self.profile.app_version!r}, bootstrapped={self._bootstrapped!r})"

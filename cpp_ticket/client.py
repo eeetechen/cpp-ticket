@@ -649,10 +649,6 @@ class CppClient:
         token = str(cookies.get("token") or "")
         if not token:
             raise CppAuthError("Cookie 中缺少 token，请从 cp.allcpp.cn 导出登录态")
-        if not cookies.get("JSESSIONID"):
-            # The legacy ticket service can still issue a session after a
-            # token-authenticated request; verify before rejecting outright.
-            pass
         credentials = Credentials(
             token=token,
             cookies={str(k): str(v) for k, v in cookies.items() if k},
@@ -987,6 +983,12 @@ class CppClient:
             self.session.close()
         except Exception:
             pass
+
+    def __enter__(self) -> CppClient:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
 
     # Avoid accidental logging of cookies / tokens in debug representations.
     def __repr__(self) -> str:

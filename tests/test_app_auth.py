@@ -187,3 +187,17 @@ def test_native_auth_sms_server_failure_does_not_echo_phone():
     with pytest.raises(CppApiError) as exc_info:
         auth.send_sms_code("13812345678")
     assert "13812345678" not in str(exc_info.value)
+
+
+def test_login_does_not_double_quote_already_quoted_token():
+    fake = _session_with_device_cookie(
+        [
+            make_response({"result": {}}),
+            make_response({"token": '"already+quoted=="', "success": True}),
+        ]
+    )
+    auth = AppAuthClient(session=fake)
+    auth.bootstrap()
+    credentials = auth.login_with_code("13800000000", "123456")
+    assert credentials.token == '"already+quoted=="'
+    assert credentials.cookies["token"] == '"already+quoted=="'

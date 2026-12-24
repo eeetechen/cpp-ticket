@@ -20,12 +20,6 @@ from .notify import NotificationConfig
 DATA_DIR_ENV = "CPP_TICKET_DATA_DIR"
 _COOKIE_NAME_RE = re.compile(r"^[A-Za-z0-9_\-]+$")
 
-LOGIN_SCHEMA = "cpp-ticket/login"
-LOGIN_WARNING = (
-    "此文件包含可登录你 AllCPP 账号的 Cookie，等同于账号密码："
-    "请勿分享、上传或提交到任何在线服务，用完建议删除。"
-)
-
 
 def data_dir() -> Path:
     raw = os.environ.get(DATA_DIR_ENV)
@@ -240,77 +234,11 @@ def extract_login_state(cookie_text: str = "") -> dict[str, str]:
     return cookies
 
 
-def build_login_export(credentials: Credentials) -> dict[str, Any]:
-    """Build an exportable login-state payload (cookies + profile)."""
-
-    if not credentials.is_logged_in:
-        raise ValueError("当前未登录，无法导出登录态")
-    cookies = credentials.auth_cookies()
-    return {
-        "schema": LOGIN_SCHEMA,
-        "version": 1,
-        "warning": LOGIN_WARNING,
-        "login": {
-            "token": credentials.token or cookies.get("token", ""),
-            "account": credentials.account,
-            "nickname": credentials.nickname,
-            "user_id": credentials.user_id,
-            "cookies": cookies,
-        },
-    }
-
-
-def dump_login_export(path: str | Path, payload: dict[str, Any]) -> Path:
-    target = Path(path)
-    _atomic_write_json(target, payload, private=True)
-    return target
-
-
-def load_login_export(path: str | Path) -> dict[str, Any]:
-    target = Path(path)
-    try:
-        data = json.loads(target.read_text(encoding="utf-8"))
-    except OSError as exc:
-        raise ValueError(f"无法读取登录态文件：{exc}") from exc
-    except ValueError as exc:
-        raise ValueError("登录态文件不是合法的 JSON") from exc
-    if not isinstance(data, dict):
-        raise ValueError("登录态文件不是 JSON 对象")
-    if data.get("schema") != LOGIN_SCHEMA:
-        raise ValueError("不是 CPP抢票助手的登录态文件（schema 不匹配）")
-    login = data.get("login")
-    if not isinstance(login, dict):
-        raise ValueError("登录态文件缺少 login 字段")
-    raw_cookies = login.get("cookies")
-    if isinstance(raw_cookies, dict):
-        cookies = {str(k): str(v) for k, v in raw_cookies.items() if k}
-    elif isinstance(raw_cookies, list):
-        cookies = _cookie_items_from_json(raw_cookies)
-    else:
-        cookies = {}
-    token = str(login.get("token") or cookies.get("token") or "")
-    if not token:
-        raise ValueError("登录态文件缺少 token")
-    cookies["token"] = token
-    return {
-        "token": token,
-        "account": str(login.get("account") or ""),
-        "nickname": str(login.get("nickname") or ""),
-        "user_id": int(login.get("user_id") or 0),
-        "cookies": cookies,
-    }
-
-
 __all__ = [
     "CredentialStore",
     "DATA_DIR_ENV",
-    "LOGIN_SCHEMA",
-    "LOGIN_WARNING",
-    "build_login_export",
     "data_dir",
-    "dump_login_export",
     "extract_login_state",
-    "load_login_export",
     "parse_cookie_string",
     "write_private_json",
 ]

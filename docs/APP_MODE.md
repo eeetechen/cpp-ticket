@@ -52,7 +52,6 @@
 ## 3. 推荐操作：打开本地网页登录与抢票
 
 ```bash
-cd /Users/apple/Documents/deepseek-harness/ticket/cpp-ticket
 ./cpp-ui
 ```
 
