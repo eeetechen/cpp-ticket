@@ -1,32 +1,38 @@
-__pycache__/
-*.py[cod]
-*$py.class
-.venv/
-venv/
-env/
+# Go build outputs
+/bin/
+/cpp-ticket
+/cpp-ticket.exe
+*.test
+*.out
+coverage.txt
+
+# Frontend dependencies & build artifacts (built before go build for go:embed)
+web/node_modules/
+web/dist/*
+!web/dist/.gitkeep
+
+# OS & editor
+.DS_Store
 .idea/
 .vscode/
-.DS_Store
-.pytest_cache/
-.ruff_cache/
-.coverage
 
-# local runtime data (login state, logs, QR codes, built apps)
+# Local runtime data & private credentials (never commit)
 cpp_data*/
 data/
 logs/
 tmp/
-dist/
-build/
-*.spec.bak
 *.log
-*.egg-info/
-
-# do not accidentally commit browser cookies or user config
+*.har
 cookies.json
 credentials.json
 settings.json
+notifications.json
+app_profile.json
 
-
-# local PyInstaller cache
-.pyinstaller/
+# Legacy local python virtualenv if present on developer machine
+.venv/
+venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
