@@ -115,6 +115,34 @@ def build_config(
             "duration_minutes": duration,
             "payment_channel": channel,
             "submit_at_start": _bool(run_data.get("submit_at_start", True)),
+            "fast_phase_minutes": max(
+                0.0,
+                min(
+                    60.0,
+                    float(
+                        run_data.get("fast_phase_minutes")
+                        if run_data.get("fast_phase_minutes") is not None
+                        else 3.0
+                    ),
+                ),
+            ),
+            "camping_interval_ms": max(
+                500, min(10000, _int(run_data.get("camping_interval_ms"), 1000))
+            ),
+            "auto_switch_to_camping": _bool(run_data.get("auto_switch_to_camping", True)),
+            "jitter_ratio": max(
+                0.0,
+                min(
+                    1.0,
+                    float(
+                        run_data.get("jitter_ratio")
+                        if run_data.get("jitter_ratio") is not None
+                        else 0.25
+                    ),
+                ),
+            ),
+            "max_tickets": max(0, min(100, _int(run_data.get("max_tickets")))),
+            "auto_open_payment": _bool(run_data.get("auto_open_payment", False)),
         },
     }
 

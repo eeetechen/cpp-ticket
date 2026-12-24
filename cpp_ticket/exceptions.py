@@ -56,6 +56,14 @@ class CppLimitError(CppError):
     """The account already bought the maximum or is over the purchase limit."""
 
 
+class CppExistingOrderError(CppLimitError):
+    """An unpaid / duplicate order already exists for this event.
+
+    The runner can recover it from the account's unpaid order list instead of
+    abandoning a ticket the user may already hold.
+    """
+
+
 class CppApiError(CppError):
     """An explicit error response returned by AllCPP."""
 
@@ -69,6 +77,7 @@ __all__ = [
     "CppAuthError",
     "CppChallengeError",
     "CppError",
+    "CppExistingOrderError",
     "CppLimitError",
     "CppNetworkError",
     "CppNotStartedError",

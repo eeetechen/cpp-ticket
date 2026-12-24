@@ -41,6 +41,7 @@ from cpp_ticket.models import (
     format_time_ms,
     mask_phone,
 )
+from cpp_ticket.notify import NotifierConfig
 from cpp_ticket.parsing import parse_event_id
 from cpp_ticket.portable import build_config, dump_config, load_config
 from cpp_ticket.runner import RunManager, RunResult, parse_start_time
@@ -529,6 +530,11 @@ def _export_config(
     duration_minutes: float | int | None,
     payment_channel: str,
     submit_at_start: bool,
+    fast_phase_minutes: float | int | None,
+    camping_interval_ms: float | int | None,
+    auto_switch_to_camping: bool,
+    max_tickets: float | int | None,
+    auto_open_payment: bool,
     tickets_state: dict[str, Any] | None,
 ) -> tuple[Any, str]:
     try:
@@ -560,6 +566,11 @@ def _export_config(
                 "duration_minutes": duration_minutes,
                 "payment_channel": payment_channel,
                 "submit_at_start": submit_at_start,
+                "fast_phase_minutes": fast_phase_minutes,
+                "camping_interval_ms": camping_interval_ms,
+                "auto_switch_to_camping": auto_switch_to_camping,
+                "max_tickets": max_tickets,
+                "auto_open_payment": auto_open_payment,
             },
         )
     except ValueError as exc:
@@ -593,20 +604,7 @@ def _import_config(file_path: Any) -> tuple[Any, ...]:
     unchanged = gr.update()
     if not file_path:
         return (
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
+            *(unchanged for _ in range(19)),
             "请选择从「活动与票档」导出的 JSON 配置文件。",
             "",
         )
@@ -615,20 +613,7 @@ def _import_config(file_path: Any) -> tuple[Any, ...]:
         config = load_config(str(file_path))
     except ValueError as exc:
         return (
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
+            *(unchanged for _ in range(19)),
             f"❌ 导入失败：{_e(exc)}",
             "",
         )
@@ -667,10 +652,7 @@ def _import_config(file_path: Any) -> tuple[Any, ...]:
             state_update,
             purchaser_info_update,
             event_feedback_update,
-            unchanged,
-            unchanged,
-            unchanged,
-            unchanged,
+            *(unchanged for _ in range(9)),
             f"❌ 导入失败：{_e(event_feedback_update)}",
             "",
         )
@@ -694,6 +676,15 @@ def _import_config(file_path: Any) -> tuple[Any, ...]:
     if channel not in PAY_CHANNELS:
         channel = "wechat"
     submit_at_start = bool(run.get("submit_at_start", True))
+    fast_phase = float(
+        run.get("fast_phase_minutes")
+        if run.get("fast_phase_minutes") is not None
+        else 3.0
+    )
+    camping_interval = int(run.get("camping_interval_ms") or 1000)
+    auto_switch = bool(run.get("auto_switch_to_camping", True))
+    max_tickets = int(run.get("max_tickets") or 0)
+    auto_open_payment = bool(run.get("auto_open_payment", False))
 
     event_name = str(event.get("name") or event_id)
     ticket_name = str(selection.get("ticket_name") or ticket_id)
@@ -703,7 +694,10 @@ def _import_config(file_path: Any) -> tuple[Any, ...]:
         f"- 票档：**{_e(ticket_name)}**（ID {ticket_id}）\n"
         f"- 数量：{quantity}\n"
         f"- 开售时间：{_e(start_time or '立即')}\n"
-        f"- 重试间隔：{interval}ms；最长运行：{duration} 分钟\n"
+        f"- 快刷间隔：{interval}ms；快刷时长：{fast_phase:g} 分钟\n"
+        f"- 蹲余票间隔：{camping_interval}ms；自动转入蹲余票：{'是' if auto_switch else '否'}\n"
+        f"- 最长运行：{duration} 分钟；总票数上限：{max_tickets or '不限'}\n"
+        f"- 成功后自动打开支付页：{'是' if auto_open_payment else '否'}\n"
         f"- 支付方式：{_e(PAY_CHANNELS.get(channel, channel))}\n"
         f"- 开售瞬间直接下单：{'是' if submit_at_start else '否（先查余票）'}\n"
         f"- 购票人：{len(selected_purchasers)} 位\n\n"
@@ -730,6 +724,11 @@ def _import_config(file_path: Any) -> tuple[Any, ...]:
         gr.update(value=duration),
         gr.update(value=channel),
         gr.update(value=submit_at_start),
+        gr.update(value=fast_phase),
+        gr.update(value=camping_interval),
+        gr.update(value=auto_switch),
+        gr.update(value=max_tickets),
+        gr.update(value=auto_open_payment),
         feedback,
         summary,
     )
@@ -738,6 +737,141 @@ def _import_config(file_path: Any) -> tuple[Any, ...]:
 # ---------------------------------------------------------------------------
 # callbacks: run
 # ---------------------------------------------------------------------------
+def _update_settings(**changes: Any) -> None:
+    settings = STORE.load_settings()
+    settings.update(changes)
+    STORE.save_settings(settings)
+
+
+def _notifier_from_fields(
+    serverchan: str,
+    bark: str,
+    pushplus: str,
+    telegram_token: str,
+    telegram_chat: str,
+    webhook: str,
+) -> NotifierConfig:
+    return NotifierConfig(
+        serverchan_key=str(serverchan or "").strip(),
+        bark_url=str(bark or "").strip(),
+        pushplus_token=str(pushplus or "").strip(),
+        telegram_bot_token=str(telegram_token or "").strip(),
+        telegram_chat_id=str(telegram_chat or "").strip(),
+        webhook_url=str(webhook or "").strip(),
+    )
+
+
+def _notify_settings(notifier: NotifierConfig) -> dict[str, str]:
+    return {
+        "serverchan": notifier.serverchan_key,
+        "bark": notifier.bark_url,
+        "pushplus": notifier.pushplus_token,
+        "telegram_token": notifier.telegram_bot_token,
+        "telegram_chat": notifier.telegram_chat_id,
+        "webhook": notifier.webhook_url,
+    }
+
+
+def _queue_summary(queue: list[dict[str, Any]] | None) -> str:
+    items = list(queue or [])
+    if not items:
+        return (
+            "队列为空。先选好一个活动/票档，再点「将当前配置加入队列」。"
+            "同一活动同一场次（DAY1/DAY2）的任务会自动冲突：任意一个成功后，其余自动停止。"
+        )
+    lines = [f"### 队列中 {len(items)} 个任务", ""]
+    for index, item in enumerate(items, start=1):
+        event_name = str(item.get("event_name") or item.get("event_id") or "")
+        ticket_name = str(item.get("ticket_name") or item.get("ticket_type_id") or "")
+        square = str(item.get("square") or "-")
+        lines.append(
+            f"{index}. **{_e(event_name)}** · {_e(ticket_name)} · "
+            f"{item.get('count', 1)} 张 · {_e(square)} · "
+            f"开售 {_e(item.get('start_time') or '立即')}"
+        )
+    lines.append("")
+    lines.append("同一活动同一场次的任务会互相排斥；不同场次（如 DAY1/DAY2）可以同时保留。")
+    return "\n".join(lines)
+
+
+def _build_run_config(
+    event_input: str,
+    ticket_value: str | None,
+    quantity: float | int | None,
+    selected_purchasers: list[str] | None,
+    start_time: str,
+    interval_ms: float | int | None,
+    duration_minutes: float | int | None,
+    payment_channel: str,
+    submit_at_start: bool,
+    fast_phase_minutes: float | int | None,
+    camping_interval_ms: float | int | None,
+    auto_switch_to_camping: bool,
+    max_tickets: float | int | None,
+    auto_open_payment: bool,
+    tickets_state: dict[str, Any] | None,
+) -> tuple[RunConfig | None, str]:
+    try:
+        event_id = parse_event_id(event_input)
+    except ValueError as exc:
+        return None, f"❌ {_e(exc)}"
+    try:
+        ticket_id = int(ticket_value or 0)
+    except (TypeError, ValueError):
+        ticket_id = 0
+    if not ticket_id:
+        return None, "❌ 请先加载活动并选择票档。"
+
+    tickets_state = tickets_state or {}
+    ticket = tickets_state.get(str(ticket_id))
+    if not ticket:
+        return None, "❌ 票档信息已失效，请重新加载活动。"
+    if ticket.get("realname_auth") and len(selected_purchasers or []) != int(quantity or 1):
+        return None, f"❌ 该票档需要实名购票人，请选择恰好 {int(quantity or 1)} 位购票人。"
+    if ticket.get("realname_auth") and not selected_purchasers:
+        return None, "❌ 该票档需要实名购票人，请先勾选购票人。"
+    if int(quantity or 1) > _ticket_limit(ticket):
+        return None, f"❌ 该票档每人最多购买 {_ticket_limit(ticket)} 张。"
+    if str(start_time or "").strip():
+        try:
+            parse_start_time(str(start_time))
+        except ValueError as exc:
+            return None, f"❌ {exc}"
+    event_meta = tickets_state.get("__event__")
+    if not isinstance(event_meta, dict):
+        event_meta = {}
+    try:
+        interval = max(250, min(5000, int(interval_ms or DEFAULT_INTERVAL_MS)))
+        duration = max(
+            1, min(MAX_DURATION_MINUTES, int(duration_minutes or DEFAULT_DURATION_MINUTES))
+        )
+        count = max(1, min(_ticket_limit(ticket), int(quantity or 1)))
+        config = RunConfig(
+            event_id=event_id,
+            ticket_type_id=ticket_id,
+            ticket_name=str(ticket.get("name") or ""),
+            event_name=str(event_meta.get("name") or ""),
+            count=count,
+            purchaser_ids=[
+                int(value) for value in (selected_purchasers or []) if str(value).isdigit()
+            ],
+            start_time=str(start_time or "").strip(),
+            interval_ms=interval,
+            duration_minutes=duration,
+            payment_channel=str(payment_channel or "wechat"),
+            submit_at_start=bool(submit_at_start),
+            square=str(ticket.get("square") or ""),
+            fast_phase_minutes=max(0.0, min(60.0, float(fast_phase_minutes or 0))),
+            camping_interval_ms=max(500, min(10000, int(camping_interval_ms or 1000))),
+            auto_switch_to_camping=bool(auto_switch_to_camping),
+            max_tickets=max(0, min(100, int(max_tickets or 0))),
+            auto_open_payment=bool(auto_open_payment),
+        ).normalized()
+    except Exception as exc:
+        return None, f"❌ 配置无效：{_e(exc)}"
+    return config, ""
+
+
 def _on_start(
     event_input: str,
     ticket_value: str | None,
@@ -748,6 +882,17 @@ def _on_start(
     duration_minutes: float | int | None,
     payment_channel: str,
     submit_at_start: bool,
+    fast_phase_minutes: float | int | None,
+    camping_interval_ms: float | int | None,
+    auto_switch_to_camping: bool,
+    max_tickets: float | int | None,
+    auto_open_payment: bool,
+    notify_serverchan: str,
+    notify_bark: str,
+    notify_pushplus: str,
+    notify_telegram_token: str,
+    notify_telegram_chat: str,
+    notify_webhook: str,
     tickets_state: dict[str, Any] | None,
 ) -> str:
     if RUNNER.is_running:
@@ -755,76 +900,176 @@ def _on_start(
     credentials = _load_credentials()
     if not credentials.is_logged_in:
         return "❌ 请先在「账号登录」中登录 AllCPP 账号。"
+    config, error = _build_run_config(
+        event_input,
+        ticket_value,
+        quantity,
+        selected_purchasers,
+        start_time,
+        interval_ms,
+        duration_minutes,
+        payment_channel,
+        submit_at_start,
+        fast_phase_minutes,
+        camping_interval_ms,
+        auto_switch_to_camping,
+        max_tickets,
+        auto_open_payment,
+        tickets_state,
+    )
+    if config is None:
+        return error
+    notifier = _notifier_from_fields(
+        notify_serverchan,
+        notify_bark,
+        notify_pushplus,
+        notify_telegram_token,
+        notify_telegram_chat,
+        notify_webhook,
+    )
     try:
-        event_id = parse_event_id(event_input)
-    except ValueError as exc:
-        return f"❌ {_e(exc)}"
-    try:
-        ticket_id = int(ticket_value or 0)
-    except (TypeError, ValueError):
-        ticket_id = 0
-    if not ticket_id:
-        return "❌ 请先加载活动并选择票档。"
-
-    ticket = (tickets_state or {}).get(str(ticket_id))
-    if not ticket:
-        return "❌ 票档信息已失效，请重新加载活动。"
-    if ticket.get("realname_auth") and len(selected_purchasers or []) != int(quantity or 1):
-        return f"❌ 该票档需要实名购票人，请选择恰好 {int(quantity or 1)} 位购票人。"
-    if ticket.get("realname_auth") and not selected_purchasers:
-        return "❌ 该票档需要实名购票人，请先勾选购票人。"
-    if int(quantity or 1) > _ticket_limit(ticket):
-        return f"❌ 该票档每人最多购买 {_ticket_limit(ticket)} 张。"
-    if str(start_time or "").strip():
-        try:
-            parse_start_time(str(start_time))
-        except ValueError as exc:
-            return f"❌ {exc}"
-
-    try:
-        interval = max(250, min(5000, int(interval_ms or DEFAULT_INTERVAL_MS)))
-        duration = max(
-            1, min(MAX_DURATION_MINUTES, int(duration_minutes or DEFAULT_DURATION_MINUTES))
-        )
-        count = max(1, min(_ticket_limit(ticket), int(quantity or 1)))
         client = _client_from_store()
-        config = RunConfig(
-            event_id=event_id,
-            ticket_type_id=ticket_id,
-            ticket_name=str(ticket.get("name") or ""),
-            event_name="",
-            count=count,
-            purchaser_ids=[
-                int(value) for value in (selected_purchasers or []) if str(value).isdigit()
-            ],
-            start_time=str(start_time or "").strip(),
-            interval_ms=interval,
-            duration_minutes=duration,
-            payment_channel=str(payment_channel or "wechat"),
-            submit_at_start=bool(submit_at_start),
-        )
-        RUNNER.start(config, client)
+        RUNNER.start(config, client, notifier=notifier)
     except Exception as exc:
         return f"❌ 启动失败：{_e(_login_error_text(exc))}"
 
-    settings = {
-        "event": str(event_input or "").strip(),
-        "ticket_id": ticket_id,
-        "quantity": count,
-        "start_time": str(start_time or "").strip(),
-        "interval_ms": interval,
-        "duration_minutes": duration,
-        "payment_channel": str(payment_channel or "wechat"),
-        "submit_at_start": bool(submit_at_start),
-    }
-    STORE.save_settings(settings)
-    target = f"；预计开售时间 {start_time}" if start_time else "；立即开始"
+    _update_settings(
+        event=str(event_input or "").strip(),
+        ticket_id=config.ticket_type_id,
+        quantity=config.count,
+        start_time=config.start_time,
+        interval_ms=config.interval_ms,
+        duration_minutes=config.duration_minutes,
+        payment_channel=config.payment_channel,
+        submit_at_start=config.submit_at_start,
+        fast_phase_minutes=config.fast_phase_minutes,
+        camping_interval_ms=config.camping_interval_ms,
+        auto_switch_to_camping=config.auto_switch_to_camping,
+        max_tickets=config.max_tickets,
+        auto_open_payment=config.auto_open_payment,
+        notify=_notify_settings(notifier),
+    )
+    target = f"；预计开售时间 {config.start_time}" if config.start_time else "；立即开始"
     return f"✅ 已启动抢票{_e(target)}。运行日志见下方；成功后请及时支付。"
 
 
 def _on_stop() -> str:
     RUNNER.stop()
     return "已发送停止请求。如果下单请求已经发出，程序会等待该请求返回。"
+
+
+def _add_to_queue(
+    event_input: str,
+    ticket_value: str | None,
+    quantity: float | int | None,
+    selected_purchasers: list[str] | None,
+    start_time: str,
+    interval_ms: float | int | None,
+    duration_minutes: float | int | None,
+    payment_channel: str,
+    submit_at_start: bool,
+    fast_phase_minutes: float | int | None,
+    camping_interval_ms: float | int | None,
+    auto_switch_to_camping: bool,
+    max_tickets: float | int | None,
+    auto_open_payment: bool,
+    tickets_state: dict[str, Any] | None,
+    queue: list[dict[str, Any]] | None,
+) -> tuple[Any, str, str]:
+    config, error = _build_run_config(
+        event_input,
+        ticket_value,
+        quantity,
+        selected_purchasers,
+        start_time,
+        interval_ms,
+        duration_minutes,
+        payment_channel,
+        submit_at_start,
+        fast_phase_minutes,
+        camping_interval_ms,
+        auto_switch_to_camping,
+        max_tickets,
+        auto_open_payment,
+        tickets_state,
+    )
+    if config is None:
+        return gr.update(), _queue_summary(queue), error
+    items = list(queue or [])
+    data = config.to_dict()
+    key = (
+        data["event_id"],
+        data["ticket_type_id"],
+        data["count"],
+        tuple(data["purchaser_ids"]),
+        data["square"],
+        data["start_time"],
+    )
+    for existing in items:
+        existing_key = (
+            existing.get("event_id"),
+            existing.get("ticket_type_id"),
+            existing.get("count"),
+            tuple(existing.get("purchaser_ids") or []),
+            existing.get("square"),
+            existing.get("start_time"),
+        )
+        if existing_key == key:
+            return gr.update(), _queue_summary(items), "⚠️ 这个配置已经在队列里了。"
+    items.append(data)
+    _update_settings(queue=items)
+    return (
+        items,
+        _queue_summary(items),
+        f"✅ 已加入队列：{_e(config.event_name or config.event_id)} · "
+        f"{_e(config.ticket_name)} · {config.count} 张。",
+    )
+
+
+def _clear_queue(queue: list[dict[str, Any]] | None) -> tuple[Any, str, str]:
+    _update_settings(queue=[])
+    return [], _queue_summary([]), "已清空任务队列。"
+
+
+def _start_queue(
+    queue: list[dict[str, Any]] | None,
+    max_tickets: float | int | None,
+    notify_serverchan: str,
+    notify_bark: str,
+    notify_pushplus: str,
+    notify_telegram_token: str,
+    notify_telegram_chat: str,
+    notify_webhook: str,
+) -> str:
+    if RUNNER.is_running:
+        return "⚠️ 当前已有抢票任务在运行；请先停止或等待结束。"
+    credentials = _load_credentials()
+    if not credentials.is_logged_in:
+        return "❌ 请先在「账号登录」中登录 AllCPP 账号。"
+    items = list(queue or [])
+    if not items:
+        return "❌ 任务队列为空，请先把当前配置加入队列。"
+    try:
+        configs = [RunConfig.from_dict(item).normalized() for item in items]
+        cap = max(0, min(100, int(max_tickets or 0)))
+        for config in configs:
+            config.max_tickets = cap
+        notifier = _notifier_from_fields(
+            notify_serverchan,
+            notify_bark,
+            notify_pushplus,
+            notify_telegram_token,
+            notify_telegram_chat,
+            notify_webhook,
+        )
+        RUNNER.start_many(configs, credentials, notifier=notifier)
+    except Exception as exc:
+        return f"❌ 启动队列失败：{_e(_login_error_text(exc))}"
+    _update_settings(max_tickets=cap, notify=_notify_settings(notifier))
+    return (
+        f"✅ 已启动 {len(configs)} 个任务。"
+        "同活动同场次的任务会互相排斥，任意一个成功后其余自动停止。"
+    )
 
 
 def _status_html(state: str, result: RunResult | None) -> str:
@@ -870,7 +1115,13 @@ def _result_html(result: RunResult | None) -> str:
     lines = ["<div class='cpp-result cpp-result--success'>", "<strong>下单成功</strong>"]
     if order and order.order_id:
         lines.append(f"<div>订单号：<code>{_e(order.order_id)}</code></div>")
-    if order and order.channel == "wechat":
+    has_payment_page = bool(result.pay_url or result.pay_html_path or result.qr_path)
+    if not has_payment_page:
+        lines.append(
+            "<div>本轮没有生成支付页面或二维码，请点击「打开待付款订单」"
+            "或到「我的票单」继续支付。</div>"
+        )
+    elif order and order.channel == "wechat":
         lines.append(
             "<div>请点击下方「打开支付页面」；如果已生成二维码，也可以用微信扫码支付。"
             "支付页和二维码有时效。</div>"
@@ -887,7 +1138,52 @@ def _result_html(result: RunResult | None) -> str:
     return "".join(lines)
 
 
-def _poll_run() -> tuple[str, str, str, Any, Any, Any]:
+def _task_panel_html(snapshot: Any) -> str:
+    configs = getattr(snapshot, "configs", []) or []
+    results = getattr(snapshot, "results", []) or []
+    if not configs:
+        return ""
+    rows: list[str] = []
+    for index, config in enumerate(configs):
+        result = results[index] if index < len(results) else None
+        if result is None:
+            status = "运行中 / 等待"
+            order = ""
+        elif result.success:
+            status = "✅ 成功"
+            order = f"订单 {result.order_id}" if result.order_id else "订单已创建"
+        elif result.state == "stopped":
+            status = "⏹ 已停止"
+            order = ""
+        elif result.state == "blocked":
+            status = "⛔ 需要人工处理"
+            order = ""
+        elif result.state == "uncertain":
+            status = "⚠️ 结果不确定"
+            order = ""
+        else:
+            status = "❌ 失败"
+            order = ""
+        rows.append(
+            "<tr>"
+            f"<td>{index + 1}</td>"
+            f"<td>{_e(config.event_name or config.event_id)}</td>"
+            f"<td>{_e(config.ticket_name or config.ticket_type_id)}</td>"
+            f"<td>{config.count}</td>"
+            f"<td>{_e(config.square or '-')}</td>"
+            f"<td>{status}</td>"
+            f"<td>{_e(order)}</td>"
+            "</tr>"
+        )
+    return (
+        "<div class='cpp-task-panel'>"
+        "<table><thead><tr>"
+        "<th>#</th><th>活动</th><th>票档</th><th>数量</th><th>场次</th><th>状态</th><th>订单</th>"
+        "</tr></thead><tbody>" + "".join(rows) + "</tbody></table></div>"
+    )
+
+
+def _poll_run() -> tuple[str, str, str, Any, Any, Any, str]:
     snapshot = RUNNER.snapshot()
     result = snapshot.result
     qr_image = gr.update(visible=False)
@@ -907,6 +1203,7 @@ def _poll_run() -> tuple[str, str, str, Any, Any, Any]:
         qr_image,
         pay_button,
         order_button,
+        _task_panel_html(snapshot),
     )
 
 
@@ -971,14 +1268,21 @@ def _guide_markdown() -> str:
 4. **开始抢票**：确认开售时间（自动从票档信息填入，按北京时间 UTC+8 解释），
    选择支付方式后点击「开始抢票」。也可以在「开始抢票」页顶部导入之前导出的 JSON 配置，
    导入后先核对概要，再点击开始。
-5. **支付**：成功后界面会显示订单号与支付信息。微信支付会生成支付页面/二维码；支付宝会生成
-   支付页面，点击「打开支付页面」按钮打开。**本工具不会自动付款。**
+5. **多任务 / 冲突组**：在「开始抢票」页用「将当前配置加入队列」添加多个配置，
+   再点「开始队列」。同一活动同一场次（DAY1/DAY2）的任务会互相排斥：任意一个成功后，
+   其余自动停止；不同场次可以并行。总票数上限为 0 表示不限。
+6. **支付**：成功后界面会显示订单号与支付信息。点击「打开支付页面」，或勾选
+   「成功后自动打开支付页面」；微信支付也会生成二维码。**本工具不会自动付款。**
 
-## 两种运行方式
+## 两阶段 / 蹲余票
 
-- **开售瞬间直接下单重试（默认勾选）**：到达开售时间后直接高频提交订单，
-  适合已经知道准确开售时间的热门票。
-- **取消勾选**：持续刷新票档余票，检测到余票足够时才提交订单，适合蹲回流票。
+- **开售瞬间直接下单重试（默认勾选）**：到达开售时间后先按「快刷/重试间隔」快刷；
+  超过「快刷时长」仍未中，自动转入蹲余票模式，按「蹲余票间隔」查询余票，发现余票后
+  恢复全速。取消勾选后则从一开始就蹲余票。
+- 蹲余票查询遇到网络、解析或限流错误会退避并继续，不会因为一次异常结束任务。
+- 轮询和重试都带随机抖动，避免多任务同一时刻齐射。
+- 开售前会定时刷新票档/开售时间；快刷过程中也会周期性刷新票档数据。
+- 「开售瞬间直接下单重试」与「先查余票」可以在任务队列里混用。
 
 ## 重要提醒
 
@@ -987,7 +1291,9 @@ def _guide_markdown() -> str:
 - **不会绕过校验**：遇到人机校验、答题、限流或账号风控时，工具会停止并提示人工处理；
   请到官网/App 完成验证后再试。
 - 下单成功后请在订单关闭前自行付款；支付二维码/链接有时效。
-- 请求频率越高不等于越稳。默认间隔 {DEFAULT_INTERVAL_MS}ms，请根据网络情况适当调大。
+- 请求频率越高不等于越稳。默认快刷间隔 {DEFAULT_INTERVAL_MS}ms，蹲余票默认 1000ms；
+  请根据网络情况适当调整。多任务、冲突组与总票数上限在「开始抢票」页设置。
+- 通知设置支持 Server酱、Bark、PushPlus、Telegram 和通用 Webhook；通知失败不会影响订单。
 - 如果下单请求发生网络中断或返回不确定结果，程序会停止重试，避免重复订单；请先到
   「我的票单 → 待付款」核实。
 - 登录态与配置只保存在本机：`{data_path}`。Cookie、token 等同于账号密码，请勿分享。
@@ -1001,8 +1307,8 @@ def _guide_markdown() -> str:
 - **没有购票人**：先在 CPP 官网/App 的「购票人管理」中添加实名信息，再点击刷新。
 - **下单提示需要实名**：勾选人数与购票数量不一致，或账号未添加所需观演人。
 - **需要答题**：请先到 CPP 官网/App 完成答题，账号状态变为正式用户后再抢票。
-- **支付宝付款页面打不开**：允许本机默认浏览器打开 `file://` 页面，或手动复制订单号到
-  CPP 官网付款。
+- **支付页打不开**：到 CPP「我的票单 → 待付款」继续支付；如果工具提示“没有可打开的支付页面”，
+  说明本轮还没有生成成功的支付会话。
 
 ## 关于
 
@@ -1029,6 +1335,17 @@ def ui_cmd(
     initial_duration = int(settings.get("duration_minutes") or DEFAULT_DURATION_MINUTES)
     initial_channel = str(settings.get("payment_channel") or "wechat")
     initial_start_time = str(settings.get("start_time") or "")
+    initial_fast_phase = float(
+        settings.get("fast_phase_minutes", 3.0)
+        if settings.get("fast_phase_minutes") is not None
+        else 3.0
+    )
+    initial_camping_interval = int(settings.get("camping_interval_ms") or 1000)
+    initial_auto_switch = bool(settings.get("auto_switch_to_camping", True))
+    initial_max_tickets = int(settings.get("max_tickets") or 0)
+    initial_auto_open_payment = bool(settings.get("auto_open_payment", False))
+    initial_queue = settings.get("queue") if isinstance(settings.get("queue"), list) else []
+    notify_settings = settings.get("notify") if isinstance(settings.get("notify"), dict) else {}
     icon_path = resource_path("assets", "icon.png")
     favicon = str(icon_path) if icon_path.is_file() else None
     asset_styles = resource_path("assets", "style.css")
@@ -1208,6 +1525,24 @@ def ui_cmd(
                             scale=3,
                         )
                     import_config_feedback = gr.Markdown("")
+                    gr.Markdown("### 任务队列（多任务 / 冲突组）")
+                    with gr.Row():
+                        add_queue_button = gr.Button(
+                            "将当前配置加入队列",
+                            variant="secondary",
+                        )
+                        start_queue_button = gr.Button(
+                            "开始队列",
+                            variant="primary",
+                            elem_classes="cpp-primary-btn",
+                        )
+                        clear_queue_button = gr.Button("清空队列", variant="secondary")
+                    task_queue_state = gr.State(list(initial_queue))
+                    queue_summary = gr.Markdown(_queue_summary(initial_queue))
+                    queue_feedback = gr.Markdown(
+                        "队列里的任务会保留下单时的票档、购票人和开售设置；"
+                        "加入后再改上方字段，不会自动更新已加入的任务。"
+                    )
                     gr.Markdown("### 开售与重试设置")
                     with gr.Row():
                         start_time_input = gr.Textbox(
@@ -1217,7 +1552,7 @@ def ui_cmd(
                             scale=2,
                         )
                         interval_input = gr.Number(
-                            label="重试间隔（毫秒）",
+                            label="快刷/重试间隔（毫秒）",
                             value=initial_interval,
                             minimum=250,
                             maximum=5000,
@@ -1245,6 +1580,72 @@ def ui_cmd(
                             info="勾选后到达开售时间直接提交订单；取消勾选则先查余票，有票才下单。",
                         )
                     with gr.Row():
+                        fast_phase_input = gr.Number(
+                            label="快刷时长（分钟）",
+                            value=initial_fast_phase,
+                            minimum=0,
+                            maximum=60,
+                            precision=1,
+                        )
+                        camping_interval_input = gr.Number(
+                            label="蹲余票间隔（毫秒）",
+                            value=initial_camping_interval,
+                            minimum=500,
+                            maximum=10000,
+                            precision=0,
+                        )
+                        max_tickets_input = gr.Number(
+                            label="总票数上限（0=不限）",
+                            value=initial_max_tickets,
+                            minimum=0,
+                            maximum=100,
+                            precision=0,
+                        )
+                        auto_switch_input = gr.Checkbox(
+                            label="快刷后自动转入蹲余票",
+                            value=initial_auto_switch,
+                            info="未抢到时降低频率继续监控，发现余票再恢复全速。",
+                        )
+                    auto_open_payment_input = gr.Checkbox(
+                        label="成功后自动打开支付页面",
+                        value=initial_auto_open_payment,
+                        info="下单成功后尝试用默认浏览器打开支付页；无支付页时打开我的票单。",
+                    )
+                    with gr.Accordion("通知设置（可选）", open=False):
+                        gr.Markdown(
+                            "抢票成功后推送通知。所有渠道都是可选；通知失败不会影响已生成的订单。"
+                        )
+                        with gr.Row():
+                            notify_serverchan = gr.Textbox(
+                                label="Server酱 SendKey",
+                                value=str(notify_settings.get("serverchan") or ""),
+                                type="password",
+                            )
+                            notify_bark = gr.Textbox(
+                                label="Bark URL / Key",
+                                value=str(notify_settings.get("bark") or ""),
+                                type="password",
+                            )
+                            notify_pushplus = gr.Textbox(
+                                label="PushPlus Token",
+                                value=str(notify_settings.get("pushplus") or ""),
+                                type="password",
+                            )
+                        with gr.Row():
+                            notify_telegram_token = gr.Textbox(
+                                label="Telegram Bot Token",
+                                value=str(notify_settings.get("telegram_token") or ""),
+                                type="password",
+                            )
+                            notify_telegram_chat = gr.Textbox(
+                                label="Telegram Chat ID",
+                                value=str(notify_settings.get("telegram_chat") or ""),
+                            )
+                            notify_webhook = gr.Textbox(
+                                label="通用 Webhook URL",
+                                value=str(notify_settings.get("webhook") or ""),
+                            )
+                    with gr.Row():
                         start_button = gr.Button(
                             "开始抢票",
                             variant="primary",
@@ -1265,6 +1666,7 @@ def ui_cmd(
                     )
                 run_status = gr.HTML(_status_html("idle", None))
                 result_html = gr.HTML("")
+                task_panel = gr.HTML("")
                 with gr.Row():
                     qr_image = gr.Image(
                         label="微信支付二维码",
@@ -1417,6 +1819,11 @@ def ui_cmd(
                 duration_input,
                 payment_channel_input,
                 submit_at_start_input,
+                fast_phase_input,
+                camping_interval_input,
+                auto_switch_input,
+                max_tickets_input,
+                auto_open_payment_input,
                 tickets_state,
             ],
             outputs=[export_config_file, export_config_feedback],
@@ -1439,11 +1846,67 @@ def ui_cmd(
                 duration_input,
                 payment_channel_input,
                 submit_at_start_input,
+                fast_phase_input,
+                camping_interval_input,
+                auto_switch_input,
+                max_tickets_input,
+                auto_open_payment_input,
                 import_config_feedback,
                 import_config_summary,
             ],
         )
 
+        add_queue_button.click(
+            fn=_add_to_queue,
+            inputs=[
+                event_input,
+                ticket_dropdown,
+                quantity,
+                purchaser_dropdown,
+                start_time_input,
+                interval_input,
+                duration_input,
+                payment_channel_input,
+                submit_at_start_input,
+                fast_phase_input,
+                camping_interval_input,
+                auto_switch_input,
+                max_tickets_input,
+                auto_open_payment_input,
+                tickets_state,
+                task_queue_state,
+            ],
+            outputs=[task_queue_state, queue_summary, queue_feedback],
+        )
+        clear_queue_button.click(
+            fn=_clear_queue,
+            inputs=[task_queue_state],
+            outputs=[task_queue_state, queue_summary, queue_feedback],
+        )
+        start_queue_button.click(
+            fn=_start_queue,
+            inputs=[
+                task_queue_state,
+                max_tickets_input,
+                notify_serverchan,
+                notify_bark,
+                notify_pushplus,
+                notify_telegram_token,
+                notify_telegram_chat,
+                notify_webhook,
+            ],
+            outputs=[run_feedback],
+        ).then(
+            fn=_clear_payment_ui,
+            inputs=None,
+            outputs=[
+                qr_image,
+                open_pay_button,
+                open_order_button,
+                result_html,
+                payment_feedback,
+            ],
+        )
         start_button.click(
             fn=_on_start,
             inputs=[
@@ -1456,6 +1919,17 @@ def ui_cmd(
                 duration_input,
                 payment_channel_input,
                 submit_at_start_input,
+                fast_phase_input,
+                camping_interval_input,
+                auto_switch_input,
+                max_tickets_input,
+                auto_open_payment_input,
+                notify_serverchan,
+                notify_bark,
+                notify_pushplus,
+                notify_telegram_token,
+                notify_telegram_chat,
+                notify_webhook,
                 tickets_state,
             ],
             outputs=[run_feedback],
@@ -1497,6 +1971,7 @@ def ui_cmd(
                 qr_image,
                 open_pay_button,
                 open_order_button,
+                task_panel,
             ],
             show_progress="hidden",
         )

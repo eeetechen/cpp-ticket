@@ -25,14 +25,9 @@ import requests
 from requests import Response, Session
 
 from .constants import (
-    AUTH_MESSAGE_HINTS,
     BLOCKED_MESSAGE_HINTS,
     DEFAULT_HEADERS,
     DEFAULT_HTTP_TIMEOUT,
-    LIMIT_HINTS,
-    NOT_STARTED_HINTS,
-    SOLD_OUT_HINTS,
-    TERMINAL_MESSAGE_HINTS,
     TICKET_DETAIL_URL,
     TICKET_ORDER_UNPAID_URL,
     TICKET_ORDER_URL,
@@ -45,12 +40,23 @@ from .exceptions import (
     CppAuthError,
     CppChallengeError,
     CppError,
+    CppExistingOrderError,
     CppLimitError,
     CppNetworkError,
     CppNotStartedError,
     CppProtocolError,
     CppRateLimitError,
     CppSoldOutError,
+)
+from .failure import (
+    AUTH,
+    CHALLENGE,
+    EXISTING_ORDER,
+    LIMIT,
+    NOT_STARTED,
+    RATE_LIMIT,
+    SOLD_OUT,
+    classify_message,
 )
 from .models import (
     Credentials,
@@ -329,22 +335,25 @@ class CppClient:
     def _raise_for_message(self, message: str, code: Any = None) -> None:
         text = str(message or "").strip()
         lower = text.lower()
-        if any(hint in text for hint in BLOCKED_MESSAGE_HINTS):
-            raise CppChallengeError(text or "AllCPP 要求完成人机校验")
-        if any(hint in text for hint in AUTH_MESSAGE_HINTS) or "login" in lower:
+        if "login" in lower:
             raise CppAuthError(text or "请先登录 AllCPP")
-        if any(hint in text for hint in SOLD_OUT_HINTS):
-            raise CppSoldOutError(text)
-        if any(hint in text for hint in NOT_STARTED_HINTS):
-            raise CppNotStartedError(text)
-        if any(hint in text for hint in LIMIT_HINTS):
+        kind = classify_message(text)
+        if kind == CHALLENGE:
+            raise CppChallengeError(text or "AllCPP 要求完成人机校验")
+        if kind == AUTH:
+            raise CppAuthError(text or "请先登录 AllCPP")
+        if kind == EXISTING_ORDER:
+            raise CppExistingOrderError(text)
+        if kind == LIMIT:
             raise CppLimitError(text)
-        if any(hint in text for hint in ("频繁", "操作过快", "稍后再试", "请求过多")):
+        if kind == SOLD_OUT:
+            raise CppSoldOutError(text)
+        if kind == NOT_STARTED:
+            raise CppNotStartedError(text)
+        if kind == RATE_LIMIT:
             raise CppRateLimitError(text)
-        if any(hint in text for hint in TERMINAL_MESSAGE_HINTS):
-            raise CppApiError(text, code=code)
-        # "系统繁忙"/"服务异常" are explicit server-side rejections.  The
-        # runner may safely retry because the order was not accepted.
+        # Terminal and retryable API messages both surface as CppApiError;
+        # the runner re-classifies them for its own retry policy.
         raise CppApiError(text or "AllCPP 接口返回错误", code=code)
 
     def _decode_json(
@@ -911,6 +920,74 @@ class CppClient:
             channel=channel,
             order_id=order_id,
             order_code=code_payload,
+            pay_url=pay_url,
+            pay_html=pay_html,
+            message=message or str(result.get("msg") or ""),
+            raw=dict(result),
+        )
+
+    def pay_again(
+        self,
+        order_id: int,
+        *,
+        event_id: int,
+        count: int,
+        ticket_price: int,
+        channel: str = "wechat",
+    ) -> OrderReceipt:
+        """Ask AllCPP for a new payment session for an existing unpaid order.
+
+        This never creates a new order.  It is a best-effort fallback used when
+        the original purchase response did not include a payment URL.
+        """
+
+        channel = channel if channel in {"wechat", "alipay"} else "wechat"
+        paytype = 1 if channel == "wechat" else 2
+        ticket_info = f"{int(event_id)},{int(count)},{int(ticket_price) * int(count)}"
+        response = self._send(
+            "POST",
+            f"{WEB_BASE}/allcpp/ticket/buyTicketForOrder.do",
+            params={
+                "orderid": int(order_id),
+                "ticketInfo": ticket_info,
+                "paytype": paytype,
+            },
+            data={},
+            uncertain_on_error=False,
+        )
+        if response.status_code >= 500:
+            raise CppNetworkError(
+                f"查询已有订单支付页失败（HTTP {response.status_code}）",
+                uncertain=False,
+            )
+        data = self._decode_json(response, purpose="order", uncertain=False)
+        if not isinstance(data, dict):
+            raise CppProtocolError("无法解析已有订单支付响应")
+        failure = self._failure_flag(data)
+        message, code = self._error_message(data)
+        if failure is False:
+            if message:
+                self._raise_for_message(message, code)
+            raise CppApiError("获取已有订单支付页失败", code=code)
+        result = data.get("result")
+        if not isinstance(result, dict):
+            if message:
+                self._raise_for_message(message, code)
+            raise CppProtocolError("已有订单支付响应缺少 result")
+        mweburl = str(result.get("mweburl") or "")
+        body_payload = str(result.get("body") or "")
+        pay_url = ""
+        pay_html = ""
+        if mweburl:
+            pay_url = mweburl
+        elif body_payload.startswith(("http://", "https://")):
+            pay_url = body_payload
+        elif body_payload:
+            pay_html = body_payload
+        return OrderReceipt(
+            channel=channel,
+            order_id=int(order_id),
+            order_code=str(result.get("code") or ""),
             pay_url=pay_url,
             pay_html=pay_html,
             message=message or str(result.get("msg") or ""),

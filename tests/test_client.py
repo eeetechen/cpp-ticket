@@ -343,3 +343,31 @@ def test_sync_time_falls_back_when_ntp_unavailable(monkeypatch):
     monkeypatch.setattr(client_module.socket, "socket", lambda *_args, **_kwargs: BrokenSocket())
     client = CppClient()
     assert client.sync_time(timeout=0.01) in {"local", "http"}
+
+
+def test_pay_again_uses_existing_order_endpoint():
+    fake = FakeSession(
+        [
+            make_response(
+                {
+                    "isSuccess": True,
+                    "result": {"code": "weixin://wxpay/bizpayurl?pr=again"},
+                }
+            )
+        ]
+    )
+    client = CppClient(logged_in_credentials(), session=fake)
+    receipt = client.pay_again(
+        88,
+        event_id=7454,
+        count=1,
+        ticket_price=10800,
+        channel="wechat",
+    )
+    assert receipt.order_id == 88
+    assert receipt.order_code.startswith("weixin://")
+    call = fake.calls[0]
+    assert call["url"].endswith("/allcpp/ticket/buyTicketForOrder.do")
+    assert call["params"]["orderid"] == 88
+    assert call["params"]["ticketInfo"] == "7454,1,10800"
+    assert call["params"]["paytype"] == 1

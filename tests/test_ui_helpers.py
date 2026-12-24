@@ -79,6 +79,11 @@ def test_export_config_callback_writes_json(tmp_path, monkeypatch):
         20,
         "wechat",
         True,
+        3.0,
+        500,
+        True,
+        0,
+        False,
         state,
     )
     assert "已导出" in feedback
@@ -124,15 +129,20 @@ def test_import_config_fills_all_fields(tmp_path, monkeypatch):
     path = dump_config(tmp_path / "config.json", payload)
     monkeypatch.setattr(ticker, "_load_event", lambda *args: _fake_loaded_event(purchasers=["11"]))
     result = ticker._import_config(str(path))
-    assert len(result) == 16
+    assert len(result) == 21
     assert result[0].endswith("event=7454")
     assert result[4] == "2026-12-23 18:00:00"
     assert result[10]["value"] == 900
     assert result[11]["value"] == 30
     assert result[12]["value"] == "alipay"
     assert result[13]["value"] is False
-    assert "已导入" in result[14]
-    assert "导入不会自动开始" in result[15]
+    assert result[14]["value"] == 3.0
+    assert result[15]["value"] == 1000
+    assert result[16]["value"] is True
+    assert result[17]["value"] == 0
+    assert result[18]["value"] is False
+    assert "已导入" in result[19]
+    assert "导入不会自动开始" in result[20]
 
 
 def test_import_config_reports_missing_ticket_and_purchaser(tmp_path, monkeypatch):
@@ -153,9 +163,9 @@ def test_import_config_reports_missing_ticket_and_purchaser(tmp_path, monkeypatc
         lambda *args: _fake_loaded_event(ticket_value="6525", quantity=2, purchasers=[]),
     )
     result = ticker._import_config(str(path))
-    assert "票档" in result[14]
-    assert "购票人" in result[14]
-    assert "数量" in result[14]
+    assert "票档" in result[19]
+    assert "购票人" in result[19]
+    assert "数量" in result[19]
 
 
 def test_import_config_rejects_bad_json(tmp_path):
@@ -164,8 +174,8 @@ def test_import_config_rejects_bad_json(tmp_path):
     path = tmp_path / "bad.json"
     path.write_text("{not json", encoding="utf-8")
     result = ticker._import_config(str(path))
-    assert len(result) == 16
-    assert result[14].startswith("❌ 导入失败")
+    assert len(result) == 21
+    assert result[19].startswith("❌ 导入失败")
 
 
 def test_open_pay_page_without_any_result_returns_inline_hint(monkeypatch):
@@ -188,3 +198,235 @@ def test_clear_payment_ui_hides_previous_payment_artifacts():
     assert order["visible"] is False
     assert result == ""
     assert feedback == ""
+
+
+def test_add_queue_and_clear_queue(tmp_path, monkeypatch):
+    from app_cmd import ticker
+    from cpp_ticket.store import CredentialStore
+
+    store = CredentialStore(tmp_path)
+    monkeypatch.setattr(ticker, "STORE", store)
+    state = {
+        "6525": {
+            "id": 6525,
+            "name": "DAY1 普通票",
+            "square": "DAY1",
+            "price": 10800,
+            "realname_auth": True,
+        },
+        "__event__": {
+            "id": 7454,
+            "name": "COMICUP 33",
+            "date": "2026-12-26 ~ 2026-12-27",
+            "place": "上海 · 青浦 · 国家会展中心",
+        },
+    }
+    queue, summary, feedback = ticker._add_to_queue(
+        "7454",
+        "6525",
+        1,
+        ["11"],
+        "2026-12-23 18:00:00",
+        800,
+        20,
+        "wechat",
+        True,
+        3.0,
+        1000,
+        True,
+        1,
+        False,
+        state,
+        [],
+    )
+    assert len(queue) == 1
+    assert "COMICUP 33" in summary
+    assert "已加入队列" in feedback
+    assert store.load_settings()["queue"][0]["event_id"] == 7454
+
+    same, _, duplicate_feedback = ticker._add_to_queue(
+        "7454",
+        "6525",
+        1,
+        ["11"],
+        "2026-12-23 18:00:00",
+        800,
+        20,
+        "wechat",
+        True,
+        3.0,
+        1000,
+        True,
+        1,
+        False,
+        state,
+        queue,
+    )
+    assert len(same) == 1
+    assert "已经" in duplicate_feedback
+
+    empty, empty_summary, cleared = ticker._clear_queue(queue)
+    assert empty == []
+    assert "队列为空" in empty_summary
+    assert "清空" in cleared
+
+
+def test_start_empty_queue_returns_error(monkeypatch):
+    from app_cmd import ticker
+    from cpp_ticket.models import Credentials
+    from cpp_ticket.runner import RunManager
+    from cpp_ticket.store import CredentialStore
+
+    monkeypatch.setattr(ticker, "STORE", CredentialStore())
+    monkeypatch.setattr(ticker, "RUNNER", RunManager(CredentialStore()))
+    monkeypatch.setattr(
+        ticker,
+        "_load_credentials",
+        lambda: Credentials(token="t", cookies={"token": "t", "JSESSIONID": "s"}),
+    )
+    message = ticker._start_queue([], 0, "", "", "", "", "", "")
+    assert "队列为空" in message
+
+
+def test_start_queue_overrides_cap_and_passes_notifier(tmp_path, monkeypatch):
+    from app_cmd import ticker
+    from cpp_ticket.models import Credentials
+    from cpp_ticket.portable import build_config
+    from cpp_ticket.store import CredentialStore
+
+    monkeypatch.setattr(ticker, "STORE", CredentialStore(tmp_path))
+    monkeypatch.setattr(
+        ticker,
+        "_load_credentials",
+        lambda: Credentials(token="t", cookies={"token": "t", "JSESSIONID": "s"}),
+    )
+
+    class FakeRunner:
+        is_running = False
+
+        def __init__(self):
+            self.configs = []
+            self.notifier = None
+
+        def start_many(self, configs, credentials, *, notifier=None):
+            self.configs = configs
+            self.credentials = credentials
+            self.notifier = notifier
+
+    runner = FakeRunner()
+    monkeypatch.setattr(ticker, "RUNNER", runner)
+    payload = build_config(
+        event={"id": 7454, "name": "COMICUP 33"},
+        ticket={"id": 6525, "name": "DAY1 普通票", "price": 10800, "realname_auth": True},
+        quantity=1,
+        purchaser_ids=[11],
+        run={"max_tickets": 0, "fast_phase_minutes": 3.0},
+    )
+    message = ticker._start_queue(
+        [payload],
+        2,
+        "sct",
+        "",
+        "",
+        "",
+        "",
+        "https://example.com/hook",
+    )
+    assert "已启动" in message
+    assert len(runner.configs) == 1
+    assert runner.configs[0].max_tickets == 2
+    assert runner.notifier.enabled is True
+    assert runner.notifier.serverchan_key == "sct"
+    assert runner.notifier.webhook_url == "https://example.com/hook"
+
+
+def test_on_start_passes_phase_and_notifier(tmp_path, monkeypatch):
+    from app_cmd import ticker
+    from cpp_ticket.models import Credentials
+    from cpp_ticket.store import CredentialStore
+
+    monkeypatch.setattr(ticker, "STORE", CredentialStore(tmp_path))
+    monkeypatch.setattr(
+        ticker,
+        "_load_credentials",
+        lambda: Credentials(token="t", cookies={"token": "t", "JSESSIONID": "s"}),
+    )
+    monkeypatch.setattr(ticker, "_client_from_store", lambda: object())
+
+    class FakeRunner:
+        is_running = False
+
+        def start(self, config, client, *, notifier=None):
+            self.config = config
+            self.client = client
+            self.notifier = notifier
+
+    runner = FakeRunner()
+    monkeypatch.setattr(ticker, "RUNNER", runner)
+    state = {
+        "6525": {
+            "id": 6525,
+            "name": "DAY1 普通票",
+            "square": "DAY1",
+            "price": 10800,
+            "realname_auth": True,
+        },
+        "__event__": {"id": 7454, "name": "COMICUP 33"},
+    }
+    message = ticker._on_start(
+        "7454",
+        "6525",
+        1,
+        ["11"],
+        "2026-12-23 18:00:00",
+        800,
+        20,
+        "wechat",
+        True,
+        2.5,
+        1200,
+        False,
+        1,
+        True,
+        "sct",
+        "",
+        "",
+        "",
+        "",
+        "https://example.com/hook",
+        state,
+    )
+    assert "已启动" in message
+    assert runner.config.square == "DAY1"
+    assert runner.config.fast_phase_minutes == 2.5
+    assert runner.config.camping_interval_ms == 1200
+    assert runner.config.auto_switch_to_camping is False
+    assert runner.config.max_tickets == 1
+    assert runner.config.auto_open_payment is True
+    assert runner.notifier.enabled is True
+    assert runner.notifier.serverchan_key == "sct"
+
+
+def test_task_panel_lists_multiple_tasks():
+    from app_cmd import ticker
+    from cpp_ticket.models import RunConfig, RunResult
+    from cpp_ticket.runner import RunnerSnapshot
+
+    config = RunConfig(
+        event_id=7454,
+        ticket_type_id=6525,
+        event_name="COMICUP 33",
+        ticket_name="DAY1 普通票",
+        square="DAY1",
+    )
+    snapshot = RunnerSnapshot(
+        state="running",
+        logs="",
+        result=None,
+        results=[RunResult(success=False, state="stopped", message="同场次其他任务已成功")],
+        configs=[config],
+    )
+    html = ticker._task_panel_html(snapshot)
+    assert "COMICUP 33" in html
+    assert "DAY1 普通票" in html
+    assert "已停止" in html

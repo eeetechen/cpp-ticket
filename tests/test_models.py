@@ -132,6 +132,13 @@ def test_run_config_normalization():
         duration_minutes=999,
         payment_channel="unknown",
         submit_at_start=0,
+        square=" DAY1 ",
+        fast_phase_minutes=999,
+        camping_interval_ms=10,
+        auto_switch_to_camping=False,
+        jitter_ratio=2,
+        max_tickets=999,
+        auto_open_payment=True,
     ).normalized()
     assert config.event_id == 7454
     assert config.ticket_type_id == 6525
@@ -141,3 +148,21 @@ def test_run_config_normalization():
     assert config.duration_minutes == 120
     assert config.payment_channel == "wechat"
     assert config.submit_at_start is False
+    assert config.square == "DAY1"
+    assert config.fast_phase_minutes == 60
+    assert config.camping_interval_ms == 500
+    assert config.auto_switch_to_camping is False
+    assert config.skip_fast_phase is True
+    assert config.jitter_ratio == 1
+    assert config.max_tickets == 100
+    assert config.auto_open_payment is True
+    restored = RunConfig.from_dict(config.to_dict()).normalized()
+    assert restored.group_key == "7454:DAY1"
+    assert restored.skip_fast_phase is True
+
+
+def test_run_config_preserves_zero_fast_phase():
+    config = RunConfig(event_id=7454, ticket_type_id=6525, fast_phase_minutes=0).normalized()
+    restored = RunConfig.from_dict(config.to_dict()).normalized()
+    assert config.fast_phase_minutes == 0
+    assert restored.fast_phase_minutes == 0

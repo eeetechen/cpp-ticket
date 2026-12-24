@@ -635,3 +635,37 @@ button[role="tab"][aria-selected="true"] {
         max-height: 140px;
     }
 }
+
+/* Multi-task status panel */
+.cpp-task-panel {
+    margin: 8px 0 14px;
+    overflow-x: auto;
+    border: 1px solid #e7e0d3;
+    border-radius: 14px;
+    background: #ffffff;
+    color: #111827;
+}
+
+.cpp-task-panel table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+}
+
+.cpp-task-panel th,
+.cpp-task-panel td {
+    padding: 10px 12px;
+    border-bottom: 1px solid #eee7da;
+    text-align: left;
+    white-space: nowrap;
+}
+
+.cpp-task-panel th {
+    background: #fbf5e8;
+    color: #5c3806;
+    font-weight: 700;
+}
+
+.cpp-task-panel tr:last-child td {
+    border-bottom: 0;
+}

@@ -457,6 +457,14 @@ class RunConfig:
     duration_minutes: int = DEFAULT_DURATION_MINUTES
     payment_channel: str = "wechat"
     submit_at_start: bool = True
+    square: str = ""
+    fast_phase_minutes: float = 3.0
+    camping_interval_ms: int = 1000
+    auto_switch_to_camping: bool = True
+    skip_fast_phase: bool = False
+    jitter_ratio: float = 0.25
+    max_tickets: int = 0
+    auto_open_payment: bool = False
 
     def normalized(self) -> RunConfig:
         ids = list(dict.fromkeys(int(v) for v in (self.purchaser_ids or []) if int(v) > 0))
@@ -475,7 +483,25 @@ class RunConfig:
             ),
             payment_channel=channel,
             submit_at_start=bool(self.submit_at_start),
+            square=str(self.square or "").strip(),
+            fast_phase_minutes=max(0.0, min(60.0, float(self.fast_phase_minutes or 0))),
+            camping_interval_ms=max(500, min(10000, int(self.camping_interval_ms or 1000))),
+            auto_switch_to_camping=bool(self.auto_switch_to_camping),
+            skip_fast_phase=bool(self.skip_fast_phase or not self.submit_at_start),
+            jitter_ratio=max(
+                0.0,
+                min(
+                    1.0,
+                    float(self.jitter_ratio if self.jitter_ratio is not None else 0.25),
+                ),
+            ),
+            max_tickets=max(0, min(100, int(self.max_tickets or 0))),
+            auto_open_payment=bool(self.auto_open_payment),
         )
+
+    @property
+    def group_key(self) -> str:
+        return f"{self.event_id}:{self.square or 'all'}"
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -497,6 +523,20 @@ class RunConfig:
             duration_minutes=_int(data.get("duration_minutes"), DEFAULT_DURATION_MINUTES),
             payment_channel=_text(data.get("payment_channel"), "wechat") or "wechat",
             submit_at_start=_bool(data.get("submit_at_start", True)),
+            square=_text(data.get("square")),
+            fast_phase_minutes=float(
+                data.get("fast_phase_minutes")
+                if data.get("fast_phase_minutes") is not None
+                else 3.0
+            ),
+            camping_interval_ms=_int(data.get("camping_interval_ms"), 1000),
+            auto_switch_to_camping=_bool(data.get("auto_switch_to_camping", True)),
+            skip_fast_phase=_bool(data.get("skip_fast_phase", False)),
+            jitter_ratio=float(
+                data.get("jitter_ratio") if data.get("jitter_ratio") is not None else 0.25
+            ),
+            max_tickets=_int(data.get("max_tickets")),
+            auto_open_payment=_bool(data.get("auto_open_payment", False)),
         )
 
 

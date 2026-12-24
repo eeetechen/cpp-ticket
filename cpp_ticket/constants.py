@@ -74,6 +74,7 @@ NOT_STARTED_HINTS = (
     "还未开售",
     "不在售卖时间",
     "不在售票时间",
+    "开票时间未到",
 )
 
 LIMIT_HINTS = (
@@ -85,12 +86,36 @@ LIMIT_HINTS = (
     "达到上限",
 )
 
+EXISTING_ORDER_HINTS = (
+    "尚未完成订单",
+    "有未完成订单",
+    "重复购买",
+    "重复订单",
+    "已经下单",
+    "订单已存在",
+)
+
+RATE_LIMIT_HINTS = (
+    "频繁",
+    "操作过快",
+    "稍后再试",
+    "请求过多",
+    "通道拥挤",
+    "当前请求较多",
+    "下单请求过多",
+    "下单过于频繁",
+    "被系统限制",
+    "下单过快",
+)
+
 TERMINAL_MESSAGE_HINTS = (
     "活动已结束",
+    "活动收摊",
     "不支持购买",
     "不支持该票",
     "不支持此票",
     "不支持退",
+    "项目不可售",
     "参数错误",
     "实名信息",
     "观演人",
@@ -131,6 +156,7 @@ __all__ = [
     "DEFAULT_HEADERS",
     "DEFAULT_HTTP_TIMEOUT",
     "DEFAULT_INTERVAL_MS",
+    "EXISTING_ORDER_HINTS",
     "HOME_URL",
     "LIMIT_HINTS",
     "LOGIN_URL",
@@ -141,6 +167,7 @@ __all__ = [
     "NONCE_LENGTH",
     "NOT_STARTED_HINTS",
     "PAY_CHANNELS",
+    "RATE_LIMIT_HINTS",
     "PURCHASE_AGREEMENT_URL",
     "SMS_SIGN_SALT",
     "SOLD_OUT_HINTS",

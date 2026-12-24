@@ -52,6 +52,11 @@ def test_build_config_contains_selection_and_run_settings():
     assert payload["run"]["interval_ms"] == 800
     assert payload["run"]["payment_channel"] == "wechat"
     assert "Cookie" in payload["notice"]
+    assert payload["run"]["fast_phase_minutes"] == 3.0
+    assert payload["run"]["camping_interval_ms"] == 1000
+    assert payload["run"]["auto_switch_to_camping"] is True
+    assert payload["run"]["max_tickets"] == 0
+    assert payload["selection"]["square"] == "DAY1"
 
 
 def test_build_config_requires_event_and_ticket():
@@ -100,3 +105,14 @@ def test_validate_config_rejects_wrong_schema():
         validate_config({"schema": SCHEMA, "event": {}, "selection": {"ticket_type_id": 1}})
     with pytest.raises(ValueError, match="票档"):
         validate_config({"schema": SCHEMA, "event": {"id": 1}, "selection": {}})
+
+
+def test_build_config_preserves_zero_fast_phase():
+    payload = build_config(
+        event={"id": 1},
+        ticket={"id": 2},
+        quantity=1,
+        purchaser_ids=[],
+        run={"fast_phase_minutes": 0},
+    )
+    assert payload["run"]["fast_phase_minutes"] == 0.0
