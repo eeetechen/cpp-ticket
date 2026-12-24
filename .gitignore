@@ -28,11 +28,3 @@ credentials.json
 settings.json
 notifications.json
 app_profile.json
-
-# Legacy local python virtualenv if present on developer machine
-.venv/
-venv/
-__pycache__/
-.pytest_cache/
-.ruff_cache/
-*.egg-info/
