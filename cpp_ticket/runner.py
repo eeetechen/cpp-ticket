@@ -40,6 +40,7 @@ from .models import (
     TicketType,
     parse_time_ms,
 )
+from .notify import TicketNotifier
 from .store import CredentialStore, write_private_json
 
 CN_TZ = timezone(timedelta(hours=8), name="Asia/Shanghai")
@@ -89,6 +90,7 @@ class TicketRunner:
         *,
         log: Callable[[str], None],
         stop_event: threading.Event,
+        notifier: TicketNotifier | None = None,
     ) -> None:
         self.config = config.normalized()
         self.client = client
@@ -99,6 +101,8 @@ class TicketRunner:
         self._last_error = ""
         self._last_error_log = 0.0
         self._rate_limit_streak = 0
+        self._notifier = notifier
+        self._poll_waiting = False
 
     # ------------------------------------------------------------------
     def run(self) -> RunResult:
@@ -170,7 +174,7 @@ class TicketRunner:
         payment_file: str = "",
         uncertain: bool = False,
     ) -> RunResult:
-        return RunResult(
+        result = RunResult(
             success=success,
             state=state,
             message=message,
@@ -183,6 +187,12 @@ class TicketRunner:
             attempts=self._attempts,
             uncertain=uncertain,
         )
+        if self._notifier is not None:
+            try:
+                self._notifier.notify_state(result.state)
+            except Exception as exc:  # notifications must never affect the order
+                self._log(f"通知发送异常（{type(exc).__name__}），不影响下单结果")
+        return result
 
     def _run(self, started: float) -> RunResult:
         config = self.config
@@ -257,9 +267,14 @@ class TicketRunner:
             + (_format_epoch_ms(target_ms) if target_ms else "立即开始（未设置开售时间）")
         )
         if target_ms:
+            if config.submit_at_start and config.warmup_seconds > 0:
+                target_ms, stopped = self._prestart_refresh(target_ms)
+                if stopped:
+                    return self._finish(False, "stopped", "已停止", started)
             stopped = self._wait_until(target_ms)
             if stopped:
                 return self._finish(False, "stopped", "已停止", started)
+            self._log("开售时间已到，进入开售检测/提交阶段")
 
         deadline = time.monotonic() + max(1, config.duration_minutes) * 60
         self._log(
@@ -296,22 +311,29 @@ class TicketRunner:
                     return self._finish(False, "failed", "所选票档已不存在", started)
                 ticket = current
                 if not ticket.is_on_sale(int(self.client.now() * 1000)):
-                    self._note_error("尚未开售，等待中")
+                    self._note_error("开售检测：接口尚未开售，等待中")
+                    self._poll_waiting = True
                     self._sleep_interval()
                     continue
                 if ticket.remainder < config.count:
-                    self._note_error(f"余票不足（当前余票 {ticket.remainder}）")
+                    self._note_error(
+                        f"开售检测：已进入售票时段，当前余票 {ticket.remainder}，等待放票"
+                    )
+                    self._poll_waiting = True
                     self._sleep_interval()
                     continue
+                if self._poll_waiting:
+                    self._log("开售检测：检测到已开售且余票充足，提交订单")
+                    self._poll_waiting = False
 
             try:
                 receipt = self._attempt(ticket)
             except CppNotStartedError as exc:
-                self._note_error(str(exc) or "尚未开售")
+                self._note_error(f"开售检测：{str(exc) or '开票时间未到'}，继续检测")
                 self._sleep_interval()
                 continue
             except CppSoldOutError as exc:
-                self._note_error(str(exc) or "当前无票")
+                self._note_error(f"开售检测：{str(exc) or '当前无票'}，继续重试")
                 self._sleep_interval()
                 continue
             except CppRateLimitError as exc:
@@ -387,6 +409,74 @@ class TicketRunner:
             )
 
     # ------------------------------------------------------------------
+    def _prestart_refresh(self, target_ms: float) -> tuple[float, bool]:
+        """Re-check the ticket catalogue just before a scheduled opening.
+
+        This is the AllCPP native-API counterpart of biliTickerBuy's pre-start
+        warmup/page gate.  It never sends an order request.  If the official
+        ticket list moves the opening later, the countdown is adjusted.  A
+        manual start time (for example a second-wave sale) is never shortened
+        back to an older API timestamp.
+        """
+
+        config = self.config
+        warmup_ms = max(0, int(config.warmup_seconds)) * 1000
+        if warmup_ms <= 0:
+            return target_ms, False
+        manual_start = bool(config.start_time)
+        while True:
+            if self._stop.is_set():
+                return target_ms, True
+            remaining = target_ms - self.client.now() * 1000
+            if remaining <= 0:
+                return target_ms, False
+            if remaining > warmup_ms + 500:
+                if self._wait_until(target_ms - warmup_ms):
+                    return target_ms, True
+            self._log(
+                f"开售复检：距计划时间 {max(0.0, (target_ms - self.client.now() * 1000) / 1000):.0f} 秒，"
+                "刷新最新票档与开售时间"
+            )
+            try:
+                ticket_data = self.client.get_ticket_data(config.event_id)
+                self._reset_backoff()
+            except CppRateLimitError as exc:
+                self._note_error(f"开售复检被限流：{exc}，保留原计划时间继续等待")
+                return target_ms, False
+            except CppNetworkError as exc:
+                self._note_error(f"开售复检网络异常：{exc}，保留原计划时间继续等待")
+                return target_ms, False
+            except CppAuthError:
+                raise
+            except CppError as exc:
+                self._note_error(f"开售复检失败：{exc}，保留原计划时间继续等待")
+                return target_ms, False
+            current = ticket_data.find(config.ticket_type_id)
+            if current is None:
+                self._note_error("开售复检未找到所选票档，保留原计划时间继续等待")
+                return target_ms, False
+            refreshed = float(current.sell_start_ms) if current.sell_start_ms else None
+            if refreshed is not None and refreshed > target_ms + 1000:
+                self._log(
+                    f"开售复检：官方票档开售时间调整为 {_format_epoch_ms(refreshed)}，继续等待"
+                )
+                target_ms = refreshed
+                continue
+            if manual_start and refreshed is not None and refreshed < target_ms - 1000:
+                self._log(
+                    "开售复检：接口仍显示较早的上一波开售时间，保留手动计划时间 "
+                    f"{_format_epoch_ms(target_ms)}"
+                )
+                return target_ms, False
+            if refreshed is not None and refreshed < target_ms - 1000:
+                self._log(
+                    f"开售复检：官方开售时间提前到 {_format_epoch_ms(refreshed)}，按新时间执行"
+                )
+                target_ms = refreshed
+                continue
+            self._log("开售复检：票档仍存在，开售时间未变")
+            return target_ms, False
+
     def _resolve_start_ms(self, config: RunConfig, ticket: TicketType) -> float | None:
         if config.start_time:
             return parse_start_time(config.start_time)
@@ -499,8 +589,14 @@ class TicketRunner:
 class RunManager:
     """Thread-safe bridge between the runner and the Gradio polling loop."""
 
-    def __init__(self, store: CredentialStore) -> None:
+    def __init__(
+        self,
+        store: CredentialStore,
+        *,
+        notifier_factory: Callable[[Callable[[str], None]], TicketNotifier | None] | None = None,
+    ) -> None:
         self.store = store
+        self._notifier_factory = notifier_factory
         self._lock = threading.Lock()
         self._state = "idle"
         self._logs: deque[str] = deque(maxlen=MAX_LOG_LINES)
@@ -547,12 +643,19 @@ class RunManager:
         self.log("收到停止请求；若下单请求已发出，将等待该请求返回")
 
     def _run(self, config: RunConfig, client: CppClient) -> None:
+        notifier = None
+        if self._notifier_factory:
+            try:
+                notifier = self._notifier_factory(self.log)
+            except Exception as exc:
+                self.log(f"通知初始化失败（{type(exc).__name__}），继续运行且不影响下单")
         runner = TicketRunner(
             config,
             client,
             self.store,
             log=self.log,
             stop_event=self._stop_event,
+            notifier=notifier,
         )
         result = runner.run()
         with self._lock:

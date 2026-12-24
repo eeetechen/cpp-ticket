@@ -7,7 +7,12 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from .constants import DEFAULT_DURATION_MINUTES, DEFAULT_INTERVAL_MS
+from .constants import (
+    DEFAULT_DURATION_MINUTES,
+    DEFAULT_INTERVAL_MS,
+    DEFAULT_WARMUP_SECONDS,
+    MAX_WARMUP_SECONDS,
+)
 
 CN_TZ = timezone(timedelta(hours=8), name="Asia/Shanghai")
 
@@ -459,6 +464,9 @@ class RunConfig:
     start_time: str = ""
     interval_ms: int = DEFAULT_INTERVAL_MS
     duration_minutes: int = DEFAULT_DURATION_MINUTES
+    # Seconds before the scheduled opening at which the ticket catalogue is
+    # re-checked (a native-API analogue of biliTickerBuy's pre-start warmup).
+    warmup_seconds: int = DEFAULT_WARMUP_SECONDS
     payment_channel: str = "wechat"
     submit_at_start: bool = True
 
@@ -477,6 +485,7 @@ class RunConfig:
             duration_minutes=max(
                 1, min(120, int(self.duration_minutes or DEFAULT_DURATION_MINUTES))
             ),
+            warmup_seconds=max(0, min(MAX_WARMUP_SECONDS, int(self.warmup_seconds or 0))),
             payment_channel=channel,
             submit_at_start=bool(self.submit_at_start),
         )
@@ -499,6 +508,7 @@ class RunConfig:
             start_time=_text(data.get("start_time")),
             interval_ms=_int(data.get("interval_ms"), DEFAULT_INTERVAL_MS),
             duration_minutes=_int(data.get("duration_minutes"), DEFAULT_DURATION_MINUTES),
+            warmup_seconds=_int(data.get("warmup_seconds"), DEFAULT_WARMUP_SECONDS),
             payment_channel=_text(data.get("payment_channel"), "wechat") or "wechat",
             submit_at_start=_bool(data.get("submit_at_start", True)),
         )

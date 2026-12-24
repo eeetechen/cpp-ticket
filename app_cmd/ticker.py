@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import base64
 import html
+import json
 import re
+import threading
 import time
 import webbrowser
 from datetime import datetime
@@ -21,6 +23,7 @@ import gradio as gr
 import loguru
 
 from app_version import get_app_version
+from cpp_ticket.app_auth import AppAuthClient
 from cpp_ticket.app_client import AppCppClient
 from cpp_ticket.client import CppClient
 from cpp_ticket.constants import (
@@ -42,6 +45,7 @@ from cpp_ticket.models import (
     format_time_ms,
     mask_phone,
 )
+from cpp_ticket.notify import TicketNotifier
 from cpp_ticket.parsing import parse_event_id
 from cpp_ticket.portable import build_config, dump_config, load_config
 from cpp_ticket.runner import RunManager, RunResult, parse_start_time
@@ -55,7 +59,13 @@ from cpp_ticket.store import (
 from util.paths import resource_path
 
 STORE = CredentialStore()
-RUNNER = RunManager(STORE)
+RUNNER = RunManager(
+    STORE,
+    notifier_factory=lambda log: TicketNotifier(STORE.load_notification_config(), log=log),
+)
+_APP_LOGIN_LOCK = threading.Lock()
+_PENDING_APP_LOGIN: AppAuthClient | None = None
+_PENDING_APP_PHONE = ""
 
 
 # ---------------------------------------------------------------------------
@@ -98,7 +108,7 @@ def _account_html() -> str:
     if not credentials.is_logged_in:
         return (
             '<div class="cpp-account-card cpp-account-card--empty">'
-            "尚未登录。请使用账号密码、短信验证码登录，或导入浏览器 Cookie。"
+            "尚未登录。推荐使用「原生 App 短信登录」，也可导入浏览器 Cookie 或已有抓包。"
             "</div>"
         )
     name = _e(credentials.nickname or "CPP 账号")
@@ -130,7 +140,7 @@ def _hero_html() -> str:
         <h1>CPP 抢票助手</h1>
         <p class="cpp-hero__sub">
           面向无差别同人站（AllCPP）的本地抢票工具：账号登录、活动与票档加载、
-          实名购票人选择、开售定时、余票监控、签名下单与支付二维码。账号与配置只保存在本机。
+          实名购票人选择、开售复检、失败重试、结果通知与原生 App 签名下单。账号与配置只保存在本机。
         </p>
         <div class="cpp-hero__pills">
           <span class="cpp-pill">macOS</span>
@@ -246,45 +256,120 @@ def _login_password(account: str, password: str) -> tuple[str, str, Any]:
         credentials = client.login(account, password)
     except Exception as exc:
         return _account_html(), f"❌ 登录失败：{_e(_login_error_text(exc))}", gr.update()
+    credentials = _enrich_native_session(credentials)
     STORE.save(credentials)
     name = credentials.nickname or credentials.account or account
     return (
         _account_html(),
-        f"✅ 登录成功：**{_e(name)}**。如果该账号需要答题，请先到 CPP 官网/App 完成。",
+        f"✅ 旧网页账号密码登录成功：**{_e(name)}**。如果原生 App 接口校验不通过，请改用「原生 App 短信登录」。",
         gr.update(value=""),
     )
 
 
+def _enrich_native_session(credentials: Credentials) -> Credentials:
+    """Add the anonymous native device cookie and App-style quoted token."""
+
+    try:
+        auth = AppAuthClient(profile=STORE.load_app_profile())
+        try:
+            auth.bootstrap()
+            merged = dict(credentials.cookies)
+            for cookie in auth.session.cookies:
+                if str(cookie.name).startswith("JALKS") and cookie.value:
+                    merged.setdefault(str(cookie.name), str(cookie.value))
+        finally:
+            auth.close()
+        raw_token = merged.get("token") or credentials.token
+        if raw_token:
+            if not (raw_token.startswith('"') and raw_token.endswith('"')):
+                raw_token = json.dumps(raw_token, ensure_ascii=False)
+            credentials.token = raw_token
+            merged["token"] = raw_token
+        credentials.cookies = merged
+    except Exception:
+        # Best effort for the legacy password path; native SMS/HAR login is
+        # the supported main path and validates its own session explicitly.
+        pass
+    return credentials
+
+
 def _send_sms(phone: str) -> str:
+    """Send an SMS via the captured native App endpoint and keep its session."""
+
+    global _PENDING_APP_LOGIN, _PENDING_APP_PHONE
     phone = str(phone or "").strip()
     if not phone:
         return "❌ 请输入手机号。"
-    client = CppClient()
+    auth = AppAuthClient(profile=STORE.load_app_profile())
     try:
-        message = client.send_sms_code(phone)
+        auth.bootstrap()
+        if not auth.check_phone(phone):
+            auth.close()
+            return "❌ 没有查到该手机号对应的已注册账号，请检查手机号。"
+        message = auth.send_sms_code(phone)
     except Exception as exc:
+        auth.close()
         return f"❌ 验证码发送失败：{_e(_login_error_text(exc))}"
+    with _APP_LOGIN_LOCK:
+        old = _PENDING_APP_LOGIN
+        _PENDING_APP_LOGIN = auth
+        _PENDING_APP_PHONE = phone
+    if old is not None:
+        old.close()
     return (
-        f"✅ 已向 {_e(mask_phone(phone))} 发送验证码（{_e(message)}）。"
-        "如未收到，请检查手机号或稍后重试。"
+        f"✅ 已按原生 App 流程向 {_e(mask_phone(phone))} 发送验证码（{_e(message)}）。"
+        "请保持本页面打开，尽快输入验证码；短信有频率限制，不要连续点击。"
     )
 
 
 def _login_sms(phone: str, code: str) -> tuple[str, str, Any]:
+    """Exchange the SMS code using the same native session that requested it."""
+
+    global _PENDING_APP_LOGIN, _PENDING_APP_PHONE
     phone = str(phone or "").strip()
     code = str(code or "").strip()
     if not phone or not code:
         return _account_html(), "❌ 请输入手机号和验证码。", gr.update()
-    client = CppClient()
+    with _APP_LOGIN_LOCK:
+        auth = _PENDING_APP_LOGIN if _PENDING_APP_PHONE == phone else None
+    if auth is None:
+        # The page/process may have restarted after sending the code.  We can
+        # still try with a fresh native session, but cannot recover old cookies.
+        auth = AppAuthClient(profile=STORE.load_app_profile())
+        try:
+            auth.bootstrap()
+        except Exception as exc:
+            auth.close()
+            return (
+                _account_html(),
+                f"❌ 原生登录初始化失败：{_e(_login_error_text(exc))}",
+                gr.update(),
+            )
+        with _APP_LOGIN_LOCK:
+            old = _PENDING_APP_LOGIN
+            _PENDING_APP_LOGIN = auth
+            _PENDING_APP_PHONE = phone
+        if old is not None:
+            old.close()
     try:
-        credentials = client.login_with_code(phone, code)
+        credentials = auth.login_with_code(phone, code)
+        verifier = AppCppClient(credentials, profile=auth.profile)
+        try:
+            credentials = verifier.sync_user()
+        finally:
+            verifier.close()
     except Exception as exc:
-        return _account_html(), f"❌ 登录失败：{_e(_login_error_text(exc))}", gr.update()
+        return _account_html(), f"❌ 短信登录失败：{_e(_login_error_text(exc))}", gr.update()
     STORE.save(credentials)
+    STORE.save_app_profile(auth.profile)
+    with _APP_LOGIN_LOCK:
+        _PENDING_APP_LOGIN = None
+        _PENDING_APP_PHONE = ""
+    auth.close()
     name = credentials.nickname or credentials.account or phone
     return (
         _account_html(),
-        f"✅ 登录成功：**{_e(name)}**。",
+        f"✅ 原生 App 短信登录成功：**{_e(name)}**。会话已保存到本机私有文件。",
         gr.update(value=""),
     )
 
@@ -312,6 +397,7 @@ def _import_cookie(cookie_text: str) -> tuple[str, str, Any]:
             f"❌ 登录态校验失败：{_e(_login_error_text(exc))}。请确认 Cookie 来自当前登录的浏览器且未过期。",
             gr.update(),
         )
+    credentials = _enrich_native_session(credentials)
     STORE.save(credentials)
     return (
         _account_html(),
@@ -321,6 +407,13 @@ def _import_cookie(cookie_text: str) -> tuple[str, str, Any]:
 
 
 def _logout() -> tuple[str, str, Any, str]:
+    global _PENDING_APP_LOGIN, _PENDING_APP_PHONE
+    with _APP_LOGIN_LOCK:
+        pending = _PENDING_APP_LOGIN
+        _PENDING_APP_LOGIN = None
+        _PENDING_APP_PHONE = ""
+    if pending is not None:
+        pending.close()
     STORE.clear()
     return (
         _account_html(),
@@ -367,6 +460,7 @@ def _import_login_file(file_path: Any) -> tuple[str, str]:
         credentials.account = str(login["account"])
     if login.get("nickname") and not credentials.nickname:
         credentials.nickname = str(login["nickname"])
+    credentials = _enrich_native_session(credentials)
     STORE.save(credentials)
     return _account_html(), "✅ 登录态文件校验通过并已恢复。建议用完后删除该文件。"
 
@@ -968,10 +1062,11 @@ def _guide_markdown() -> str:
     return f"""
 ## 使用步骤
 
-1. **登录（原生 App 会话）**：本分支默认用原生 iOS App 协议加载活动、票档和下单。
-   最稳妥的是先在终端运行 `./cpp-app import-har <抓包.har>` 导入本人 App 抓包，再做只读校验。
-   也可以在「账号登录」用密码/短信/Cookie 登录；若原生 App 网关校验不通过，请改用 HAR 导入，
-   不要反复试短信或提交订单。
+1. **登录（原生 App 短信，推荐）**：在下方「原生 App 短信登录」输入大陆手机号，先点「发送原生验证码」，
+   收到短信后输入并点「原生 App 短信登录」。流程按本人 iOS 抓包实现：初始化匿名设备会话、原生发送验证码、
+   原生短信登录并校验账号，Cookie 只保存在本机。不要连续点击发送。
+   也可在终端运行 `./cpp-app import-har <抓包.har>` 导入已有抓包；旧网页密码/Cookie 登录保留作备用，
+   若与原生网关不兼容请改用原生短信或 HAR 导入，不要反复尝试。
 2. **加载活动**：在「活动与票档」粘贴 CPP 活动链接或活动 ID，点击「加载活动与票档」。
    支持形如 `https://cp.allcpp.cn/#/ticket/detail?event=7454` 或
    `https://www.allcpp.cn/allcpp/event/eventMain.do?eventMainId=7454` 的链接。
@@ -1055,9 +1150,27 @@ def ui_cmd(
                         "登录态只保存在本机凭据文件中，不会上传到第三方服务。"
                         "请勿分享 Cookie/token，也不要在公共电脑上保存。"
                     )
+                    gr.Markdown(
+                        "#### 原生 App 短信登录（推荐）\n"
+                        "按本人抓包中的 iOS App 流程：初始化匿名设备会话 → 发送原生短信验证码 → 短信登录并校验账号。"
+                        " 不破解人机校验；收不到验证码时请检查手机号或稍后再试，不要连续点击。"
+                    )
                     with gr.Row():
                         with gr.Column(scale=1):
-                            gr.Markdown("#### 账号密码登录")
+                            sms_phone = gr.Textbox(
+                                label="手机号",
+                                placeholder="中国大陆手机号",
+                            )
+                            with gr.Row():
+                                sms_code = gr.Textbox(label="验证码", placeholder="6 位验证码")
+                                send_sms_button = gr.Button("发送原生验证码", variant="secondary")
+                            sms_login_button = gr.Button(
+                                "原生 App 短信登录",
+                                variant="primary",
+                                elem_classes="cpp-primary-btn",
+                            )
+                        with gr.Column(scale=1):
+                            gr.Markdown("#### 账号密码登录（旧网页备用）")
                             login_account = gr.Textbox(
                                 label="手机号 / 邮箱 / 账号",
                                 placeholder="用于登录 AllCPP 的账号",
@@ -1068,26 +1181,11 @@ def ui_cmd(
                                 placeholder="AllCPP 登录密码",
                             )
                             password_button = gr.Button(
-                                "账号密码登录",
-                                variant="primary",
-                                elem_classes="cpp-primary-btn",
+                                "旧网页账号密码登录",
+                                variant="secondary",
                             )
-                        with gr.Column(scale=1):
-                            gr.Markdown("#### 短信验证码登录")
-                            sms_phone = gr.Textbox(
-                                label="手机号",
-                                placeholder="中国大陆手机号",
-                            )
-                            with gr.Row():
-                                sms_code = gr.Textbox(label="验证码", placeholder="6 位验证码")
-                                send_sms_button = gr.Button("发送验证码", variant="secondary")
-                            sms_login_button = gr.Button(
-                                "验证码登录",
-                                variant="primary",
-                                elem_classes="cpp-primary-btn",
-                            )
-                    password_feedback = gr.Markdown("")
                     sms_feedback = gr.Markdown("")
+                    password_feedback = gr.Markdown("")
 
                     with gr.Accordion("导入浏览器 Cookie（登录受限时使用）", open=False):
                         gr.Markdown(

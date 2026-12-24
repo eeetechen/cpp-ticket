@@ -188,3 +188,136 @@ def test_clear_payment_ui_hides_previous_payment_artifacts():
     assert order["visible"] is False
     assert result == ""
     assert feedback == ""
+
+
+def test_ui_native_sms_login_reuses_session_and_saves_verified_credentials(tmp_path, monkeypatch):
+    from app_cmd import ticker
+    from cpp_ticket.app_protocol import AppDeviceProfile
+    from cpp_ticket.models import Credentials
+    from cpp_ticket.store import CredentialStore
+
+    created = []
+
+    class FakeAuth:
+        def __init__(self, profile=None):
+            created.append(self)
+            self.profile = AppDeviceProfile()
+            self.calls = []
+            self.closed = False
+
+        def bootstrap(self):
+            self.calls.append("bootstrap")
+
+        def check_phone(self, phone):
+            self.calls.append(("check_phone", phone))
+            return True
+
+        def send_sms_code(self, phone):
+            self.calls.append(("send_sms_code", phone))
+            return "SUCCESS:提交成功！"
+
+        def login_with_code(self, phone, code):
+            self.calls.append(("login_with_code", phone, code))
+            return Credentials(
+                token='"native+tok/=="',
+                cookies={"token": '"native+tok/=="', "JSESSIONID": "sid", "JALKS": "dev"},
+                verified=False,
+            )
+
+        def close(self):
+            self.closed = True
+
+    class FakeVerifier:
+        def __init__(self, credentials, profile=None):
+            self.credentials = credentials
+
+        def sync_user(self):
+            self.credentials.user_id = 42
+            self.credentials.nickname = "测试用户"
+            self.credentials.account_status = 1
+            self.credentials.verified = True
+            return self.credentials
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr(ticker, "STORE", CredentialStore(tmp_path))
+    monkeypatch.setattr(ticker, "AppAuthClient", FakeAuth)
+    monkeypatch.setattr(ticker, "AppCppClient", FakeVerifier)
+    ticker._PENDING_APP_LOGIN = None
+    ticker._PENDING_APP_PHONE = ""
+
+    message = ticker._send_sms("13800000000")
+    assert "原生 App" in message and "13800000000" not in message
+    assert len(created) == 1
+    assert ticker._PENDING_APP_LOGIN is created[0]
+    _html, feedback, _update = ticker._login_sms("13800000000", "123456")
+    assert "原生 App 短信登录成功" in feedback
+    assert len(created) == 1  # send and login must reuse the exact same session
+    assert created[0].calls == [
+        "bootstrap",
+        ("check_phone", "13800000000"),
+        ("send_sms_code", "13800000000"),
+        ("login_with_code", "13800000000", "123456"),
+    ]
+    assert created[0].closed is True
+    assert ticker._PENDING_APP_LOGIN is None
+    stored = ticker.STORE.load()
+    assert stored.user_id == 42
+    assert stored.verified is True
+    assert stored.token == '"native+tok/=="'
+    assert stored.cookies["token"] == '"native+tok/=="'
+
+
+def test_ui_send_sms_rejects_empty_or_unregistered_before_sms(tmp_path, monkeypatch):
+    from app_cmd import ticker
+    from cpp_ticket.app_protocol import AppDeviceProfile
+    from cpp_ticket.store import CredentialStore
+
+    class UnregisteredAuth:
+        profile = AppDeviceProfile()
+
+        def __init__(self, profile=None):
+            self.closed = False
+            self.sent = False
+
+        def bootstrap(self):
+            return None
+
+        def check_phone(self, _phone):
+            return False
+
+        def send_sms_code(self, _phone):
+            self.sent = True
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(ticker, "STORE", CredentialStore(tmp_path))
+    monkeypatch.setattr(ticker, "AppAuthClient", UnregisteredAuth)
+    ticker._PENDING_APP_LOGIN = None
+    ticker._PENDING_APP_PHONE = ""
+    assert "请输入手机号" in ticker._send_sms("")
+    message = ticker._send_sms("13800000000")
+    assert "没有查到" in message
+    assert ticker._PENDING_APP_LOGIN is None
+
+
+def test_ui_logout_closes_pending_native_login_session(tmp_path, monkeypatch):
+    from app_cmd import ticker
+    from cpp_ticket.store import CredentialStore
+
+    class Pending:
+        closed = False
+
+        def close(self):
+            self.closed = True
+
+    pending = Pending()
+    monkeypatch.setattr(ticker, "STORE", CredentialStore(tmp_path))
+    ticker._PENDING_APP_LOGIN = pending
+    ticker._PENDING_APP_PHONE = "13800000000"
+    _html, _feedback, _choices, _info = ticker._logout()
+    assert pending.closed is True
+    assert ticker._PENDING_APP_LOGIN is None
+    assert ticker._PENDING_APP_PHONE == ""

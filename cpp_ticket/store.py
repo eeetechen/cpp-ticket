@@ -13,8 +13,9 @@ from typing import Any
 from util.paths import project_root
 
 from .app_protocol import AppDeviceProfile
-from .constants import APP_DEVICE_PROFILE_FILE
+from .constants import APP_DEVICE_PROFILE_FILE, APP_NOTIFICATION_FILE
 from .models import Credentials
+from .notify import NotificationConfig
 
 DATA_DIR_ENV = "CPP_TICKET_DATA_DIR"
 _COOKIE_NAME_RE = re.compile(r"^[A-Za-z0-9_\-]+$")
@@ -101,6 +102,7 @@ class CredentialStore:
         self.credentials_path = self.root / "credentials.json"
         self.settings_path = self.root / "settings.json"
         self.app_profile_path = self.root / APP_DEVICE_PROFILE_FILE
+        self.notification_config_path = self.root / APP_NOTIFICATION_FILE
         self.pay_dir = self.root / "pay"
 
     def ensure_dir(self) -> None:
@@ -139,6 +141,17 @@ class CredentialStore:
     def save_app_profile(self, profile: AppDeviceProfile) -> None:
         self.ensure_dir()
         write_private_json(self.app_profile_path, profile.to_dict())
+
+    def load_notification_config(self) -> NotificationConfig:
+        """Load notification preferences and provider tokens (private file)."""
+
+        if not self.notification_config_path.is_file():
+            return NotificationConfig().normalized()
+        return NotificationConfig.from_mapping(_load_json(self.notification_config_path))
+
+    def save_notification_config(self, config: NotificationConfig) -> None:
+        self.ensure_dir()
+        write_private_json(self.notification_config_path, config.normalized().to_dict())
 
 
 def _cookie_items_from_json(data: Any) -> dict[str, str]:

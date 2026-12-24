@@ -16,6 +16,7 @@ APP_HEADER_VALUE = "mobile"
 APP_USER_AGENT = "CPP/3.27.8 (iPhone; iOS 27.0.1; Scale/3.00)"
 APP_DEVICE_PROFILE_FILE = "app_profile.json"
 APP_CONFIG_FILE = "app_config.json"
+APP_NOTIFICATION_FILE = "notifications.json"
 
 # Native App order endpoint and signing ingredients.  These were obtained from
 # the public RanaRun iOS protocol research (miaowuawa/RanaRun); an order request
@@ -49,6 +50,8 @@ MAX_INTERVAL_MS = 5000
 DEFAULT_DURATION_MINUTES = 20
 MAX_DURATION_MINUTES = 120
 DEFAULT_HTTP_TIMEOUT = 12.0
+DEFAULT_WARMUP_SECONDS = 10
+MAX_WARMUP_SECONDS = 300
 
 # The browser build signs ticket purchases with a fixed client identifier and
 # salt.  Kept in one place so it is easy to update if AllCPP rotates it.
@@ -162,6 +165,7 @@ __all__ = [
     "APP_HEADER_VALUE",
     "APP_JSON_CONTENT_TYPE",
     "APP_MOBILE_SOURCE",
+    "APP_NOTIFICATION_FILE",
     "APP_NONCE_ALPHABET",
     "APP_NONCE_LENGTH",
     "APP_ORDER_PATH",
@@ -177,11 +181,13 @@ __all__ = [
     "DEFAULT_HEADERS",
     "DEFAULT_HTTP_TIMEOUT",
     "DEFAULT_INTERVAL_MS",
+    "DEFAULT_WARMUP_SECONDS",
     "HOME_URL",
     "LIMIT_HINTS",
     "LOGIN_URL",
     "MAX_DURATION_MINUTES",
     "MAX_INTERVAL_MS",
+    "MAX_WARMUP_SECONDS",
     "MIN_INTERVAL_MS",
     "NONCE_ALPHABET",
     "NONCE_LENGTH",

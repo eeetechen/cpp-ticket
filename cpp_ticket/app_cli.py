@@ -10,18 +10,22 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from .app_auth import AppAuthClient
 from .app_client import AppCppClient
 from .constants import (
     APP_CONFIG_FILE,
     DEFAULT_DURATION_MINUTES,
+    DEFAULT_WARMUP_SECONDS,
     MAX_DURATION_MINUTES,
     MAX_INTERVAL_MS,
+    MAX_WARMUP_SECONDS,
     MIN_INTERVAL_MS,
     PAY_CHANNELS,
 )
 from .exceptions import CppError
 from .har_import import HarImportError, import_har_auth
 from .models import RunConfig, RunResult, TicketType, format_time_ms
+from .notify import NotificationConfig, TicketNotifier
 from .runner import CN_TZ, TicketRunner, now_text, parse_start_time
 from .store import CredentialStore, write_private_json
 
@@ -93,6 +97,49 @@ def cmd_status(args: argparse.Namespace) -> int:
     return _verify_status(_store())
 
 
+def cmd_login(args: argparse.Namespace) -> int:
+    """Explicit interactive native App SMS login (sends a real SMS)."""
+
+    del args
+    if not _interactive():
+        _print_error("短信登录需要在交互终端运行 `./cpp-app login`，或直接在打开的本地网页上登录。")
+        return 1
+    store = _store()
+    auth = AppAuthClient(profile=store.load_app_profile())
+    try:
+        print("正在按抓包流程初始化原生 App 匿名会话...")
+        auth.bootstrap()
+        phone = input("请输入 AllCPP 手机号：").strip()
+        if not phone:
+            _print_error("未输入手机号")
+            return 1
+        if not auth.check_phone(phone):
+            _print_error("该手机号未查到已注册账号，请检查后重试")
+            return 1
+        print("正在请求原生短信验证码（会向手机发送真实短信）...")
+        print(auth.send_sms_code(phone))
+        code = input("请输入收到的短信验证码：").strip()
+        if not code:
+            _print_error("未输入验证码")
+            return 1
+        credentials = auth.login_with_code(phone, code)
+        verifier = AppCppClient(credentials, profile=auth.profile)
+        try:
+            credentials = verifier.sync_user()
+        finally:
+            verifier.close()
+        store.save(credentials)
+        store.save_app_profile(auth.profile)
+        print("原生 App 短信登录成功；会话已保存到本机私有目录（权限 600）。")
+        print(f"当前账号：{credentials.nickname or credentials.account or credentials.user_id}")
+        return 0
+    except (CppError, EOFError, KeyboardInterrupt) as exc:
+        _print_error(str(exc) if isinstance(exc, CppError) else "已取消登录")
+        return 1
+    finally:
+        auth.close()
+
+
 def _load_ticket_data(client: AppCppClient, event_id: int) -> tuple[str, list[TicketType]]:
     try:
         event = client.get_event(event_id)
@@ -151,6 +198,119 @@ def cmd_purchasers(args: argparse.Namespace) -> int:
             print(f"{index} | {buyer.id} | {buyer.label}")
         print("这些是本机个人资料，请勿截图分享；准备配置时需使用购票人 ID 或向导序号。")
     return 0
+
+
+def _print_notification_status(store: CredentialStore) -> None:
+    config = store.load_notification_config()
+    print(f"通知渠道：{config.channel_summary}")
+    print(f"触发事件：{', '.join(config.events) or '无'}")
+    print(
+        f"远程送达重试：最多 {config.retries} 次/渠道，指数退避 {config.backoff_seconds:g}s 起；"
+        f"HTTP 超时 连接 {config.connect_timeout:g}s / 读取 {config.read_timeout:g}s"
+    )
+    for issue in config.validation_issues():
+        print(f"提醒：{issue}")
+    if config.local_enabled:
+        print(
+            "本机通知：已开启"
+            + ("（macOS 使用 Glass 提示音；其他系统仅终端响铃）" if config.sound else "（静音）")
+        )
+    else:
+        print("本机通知：已关闭")
+    print("通知内容只包含通用结果与官方 App 操作提示，不包含账号、购票人、订单号或支付信息。")
+    if store.notification_config_path.is_file():
+        print(f"配置文件：{store.notification_config_path}（仅本人可读）")
+    else:
+        print("尚未写入通知配置；当前使用默认值（本机通知开启，无需远程 token）。")
+
+
+def cmd_notify_status(args: argparse.Namespace) -> int:
+    del args
+    _print_notification_status(_store())
+    return 0
+
+
+def cmd_notify_set(args: argparse.Namespace) -> int:
+    store = _store()
+    data = store.load_notification_config().to_dict()
+    if args.local is not None:
+        data["local_enabled"] = args.local
+    if args.sound is not None:
+        data["sound"] = args.sound
+    if args.clear_remote:
+        for key in (
+            "bark_token",
+            "serverchan_key",
+            "pushplus_token",
+            "ntfy_url",
+            "ntfy_username",
+            "ntfy_password",
+            "telegram_bot_token",
+            "telegram_chat_id",
+            "telegram_http_proxy",
+        ):
+            data[key] = ""
+    for arg_name, key in (
+        ("bark_token", "bark_token"),
+        ("serverchan_key", "serverchan_key"),
+        ("pushplus_token", "pushplus_token"),
+        ("ntfy_url", "ntfy_url"),
+        ("ntfy_username", "ntfy_username"),
+        ("ntfy_password", "ntfy_password"),
+        ("telegram_bot_token", "telegram_bot_token"),
+        ("telegram_chat_id", "telegram_chat_id"),
+        ("telegram_http_proxy", "telegram_http_proxy"),
+    ):
+        value = getattr(args, arg_name, None)
+        if value is not None:
+            data[key] = value
+    if args.events is not None:
+        data["events"] = args.events
+    if args.retries is not None:
+        data["retries"] = args.retries
+    if args.backoff_seconds is not None:
+        data["backoff_seconds"] = args.backoff_seconds
+    config = NotificationConfig.from_mapping(data).normalized()
+    issues = config.validation_issues()
+    if issues:
+        for issue in issues:
+            _print_error(issue)
+        return 1
+    try:
+        store.save_notification_config(config)
+    except OSError as exc:
+        _print_error(f"保存通知配置失败：{exc}")
+        return 1
+    print("已保存通知配置（仅本人可读）。")
+    _print_notification_status(store)
+    print("下一步可运行 `./cpp-app notify test` 验证送达；测试会触发一次本机/远程通知。")
+    return 0
+
+
+def cmd_notify_test(args: argparse.Namespace) -> int:
+    del args
+    store = _store()
+    config = store.load_notification_config()
+    issues = config.validation_issues()
+    if issues:
+        for issue in issues:
+            _print_error(issue)
+        print("请先用 `./cpp-app notify set ...` 修正通知配置。")
+        return 1
+    notifier = TicketNotifier(config, log=print)
+    if not notifier.channel_ids:
+        _print_error(
+            "没有可用的通知渠道；请开启本机通知或配置 Bark/Server酱/PushPlus/ntfy/Telegram。"
+        )
+        return 1
+    print(f"将向 {len(notifier.channel_ids)} 个渠道发送测试通知（各渠道独立重试）。")
+    results = notifier.send(
+        "AllCPP 通知测试",
+        "这是一条通知渠道测试，不代表抢票结果。",
+    )
+    delivered = sum(1 for result in results if result.ok)
+    print(f"通知测试完成：{delivered}/{len(results)} 个渠道送达。")
+    return 0 if delivered else 1
 
 
 def build_app_config_payload(config: RunConfig) -> dict[str, Any]:
@@ -425,6 +585,12 @@ def cmd_prepare(args: argparse.Namespace) -> int:
         _print_error(f"最长运行时间需在 1–{MAX_DURATION_MINUTES} 分钟之间")
         return 1
 
+    warmup_value = getattr(args, "warmup_seconds", None)
+    warmup_seconds = DEFAULT_WARMUP_SECONDS if warmup_value is None else int(warmup_value)
+    if not 0 <= warmup_seconds <= MAX_WARMUP_SECONDS:
+        _print_error(f"开售复检提前秒数需在 0–{MAX_WARMUP_SECONDS} 之间")
+        return 1
+
     config = RunConfig(
         event_id=int(args.event),
         ticket_type_id=ticket.id,
@@ -435,6 +601,7 @@ def cmd_prepare(args: argparse.Namespace) -> int:
         start_time=start_time,
         interval_ms=interval_ms,
         duration_minutes=duration,
+        warmup_seconds=warmup_seconds,
         payment_channel="alipay",
         submit_at_start=submit_at_start,
     ).normalized()
@@ -466,6 +633,10 @@ def _print_config_summary(config: RunConfig) -> None:
     )
     print(f"开始时间：{start}（按北京时间解析；空值跟随接口时间）")
     print(f"模式：{mode}；间隔：{interval}ms；最长：{config.duration_minutes} 分钟")
+    warmup = (
+        f"开售复检提前 {config.warmup_seconds} 秒" if config.warmup_seconds else "关闭开售前复检"
+    )
+    print(f"开售检测：{warmup}；到点若接口未开票/售罄会继续检测并按间隔重试")
     print(
         f"支付：{PAY_CHANNELS.get(config.payment_channel, config.payment_channel)}（仅创建订单，不自动扣款）"
     )
@@ -554,6 +725,12 @@ def cmd_preflight(args: argparse.Namespace) -> int:
         return 1
     print(f"配置文件：{path}")
     _print_config_summary(config)
+    notify_config = store.load_notification_config()
+    print(
+        f"通知渠道：{notify_config.channel_summary}；触发事件：{', '.join(notify_config.events) or '无'}"
+    )
+    for issue in notify_config.validation_issues():
+        print(f"  ! 通知配置提醒：{issue}（不影响下单，可稍后修正）")
     print("正在只读预检（不会提交订单）...")
     ok, info, problems = _preflight(store, config)
     for line in info:
@@ -612,7 +789,20 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     print("⚠️ 已启用 --live：到达计划时间后会真实提交订单，且可能占用购买额度。", flush=True)
     print("请保持电脑不休眠；成功或进入不确定状态后，立刻到官方 App 的「待付款」核对。", flush=True)
-    runner = TicketRunner(config, client, store, log=log, stop_event=stop_event)
+    notify_config = store.load_notification_config()
+    print(
+        f"通知渠道：{notify_config.channel_summary}；触发事件：{', '.join(notify_config.events) or '无'}",
+        flush=True,
+    )
+    notifier = TicketNotifier(notify_config, log=log)
+    runner = TicketRunner(
+        config,
+        client,
+        store,
+        log=log,
+        stop_event=stop_event,
+        notifier=notifier,
+    )
     try:
         result = runner.run()
     except KeyboardInterrupt:
@@ -645,6 +835,11 @@ def add_app_parser(subparsers: argparse._SubParsersAction) -> argparse.ArgumentP
     status = app_sub.add_parser("status", help="只读检查 App 登录态与账号状态")
     status.set_defaults(handler=cmd_status)
 
+    login = app_sub.add_parser(
+        "login", help="按原生 App 抓包流程发送短信验证码并登录（交互，会发真实短信）"
+    )
+    login.set_defaults(handler=cmd_login)
+
     tickets = app_sub.add_parser("tickets", help="只读列出活动票档、余票与开售时间")
     tickets.add_argument(
         "--event", type=int, default=7454, help="活动 ID（默认 7454 = COMICUP 33）"
@@ -653,6 +848,8 @@ def add_app_parser(subparsers: argparse._SubParsersAction) -> argparse.ArgumentP
 
     buyers = app_sub.add_parser("purchasers", help="只读列出常用购票人（仅在本机终端显示）")
     buyers.set_defaults(handler=cmd_purchasers)
+    buyers_alias = app_sub.add_parser("buyers", help="purchasers 的别名：列出并选择实名购票人")
+    buyers_alias.set_defaults(handler=cmd_purchasers)
 
     prepare = app_sub.add_parser("prepare", help="选择票档/数量/实名购票人/时间并保存配置")
     prepare.add_argument("--event", type=int, default=7454, help="活动 ID（默认 7454）")
@@ -665,6 +862,11 @@ def add_app_parser(subparsers: argparse._SubParsersAction) -> argparse.ArgumentP
     )
     prepare.add_argument("--interval-ms", type=int, help="重试/轮询间隔毫秒（250–5000）")
     prepare.add_argument("--duration-minutes", type=int, help="最长运行分钟（1–120）")
+    prepare.add_argument(
+        "--warmup-seconds",
+        type=int,
+        help=f"开售前多少秒复检票档/开售时间，0=关闭（默认 {DEFAULT_WARMUP_SECONDS}）",
+    )
     prepare.add_argument("--output", help="配置输出路径（默认本机数据目录 app_config.json）")
     prepare.set_defaults(handler=cmd_prepare)
 
@@ -680,6 +882,57 @@ def add_app_parser(subparsers: argparse._SubParsersAction) -> argparse.ArgumentP
         "--live", action="store_true", help="确认真实提交订单（可能占用额度，请核对后再加）"
     )
     run.set_defaults(handler=cmd_run)
+
+    notify = app_sub.add_parser(
+        "notify",
+        help="配置/测试通知：默认开启本机通知，可选 Bark、Server酱、PushPlus、ntfy、Telegram",
+    )
+    notify_sub = notify.add_subparsers(dest="notify_command", required=True)
+    notify_status = notify_sub.add_parser("status", help="查看通知渠道与事件（不显示 token）")
+    notify_status.set_defaults(handler=cmd_notify_status)
+    notify_set = notify_sub.add_parser("set", help="保存通知配置（token 等只写入本机私有文件）")
+    notify_set.set_defaults(local=None, sound=None)
+    local_group = notify_set.add_mutually_exclusive_group()
+    local_group.add_argument(
+        "--local", dest="local", action="store_true", default=None, help="开启本机通知"
+    )
+    local_group.add_argument(
+        "--no-local", dest="local", action="store_false", default=None, help="关闭本机通知"
+    )
+    sound_group = notify_set.add_mutually_exclusive_group()
+    sound_group.add_argument(
+        "--sound", dest="sound", action="store_true", default=None, help="本机通知带提示音"
+    )
+    sound_group.add_argument(
+        "--no-sound", dest="sound", action="store_false", default=None, help="本机通知静音"
+    )
+    notify_set.add_argument(
+        "--bark-token", help="Bark key，或自建 Bark 完整 http(s) 地址；空字符串清除"
+    )
+    notify_set.add_argument("--serverchan-key", help="Server酱 Turbo SendKey；空字符串清除")
+    notify_set.add_argument("--pushplus-token", help="PushPlus token；空字符串清除")
+    notify_set.add_argument(
+        "--ntfy-url", help="ntfy topic URL，例如 https://ntfy.sh/your-topic；空字符串清除"
+    )
+    notify_set.add_argument("--ntfy-username", help="ntfy Basic 用户名（可选）")
+    notify_set.add_argument("--ntfy-password", help="ntfy Basic 密码（可选）")
+    notify_set.add_argument("--telegram-bot-token", help="Telegram Bot token；空字符串清除")
+    notify_set.add_argument("--telegram-chat-id", help="Telegram chat_id；空字符串清除")
+    notify_set.add_argument(
+        "--telegram-http-proxy", help="Telegram 代理，例如 http://127.0.0.1:8080"
+    )
+    notify_set.add_argument(
+        "--events",
+        help="触发事件，逗号分隔：success,uncertain,blocked,failed,stopped（默认 success,uncertain,blocked）",
+    )
+    notify_set.add_argument("--retries", type=int, help="每个远程渠道最多尝试次数（1–10）")
+    notify_set.add_argument("--backoff-seconds", type=float, help="通知失败初次指数退避秒数")
+    notify_set.add_argument(
+        "--clear-remote", action="store_true", help="清除全部远程渠道 token/URL"
+    )
+    notify_set.set_defaults(handler=cmd_notify_set)
+    notify_test = notify_sub.add_parser("test", help="发送一条测试通知（不代表抢票结果）")
+    notify_test.set_defaults(handler=cmd_notify_test)
     return app
 
 

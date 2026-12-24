@@ -9,6 +9,7 @@ from cpp_ticket.exceptions import (
     CppApiError,
     CppChallengeError,
     CppNetworkError,
+    CppNotStartedError,
     CppSoldOutError,
 )
 from cpp_ticket.models import (
@@ -64,6 +65,7 @@ class FakeClient:
         self.attempts = 0
         self.protocol = "web"
         self.presence_calls = 0
+        self.ticket_calls = 0
 
     def sync_user(self):
         return self.credentials
@@ -72,6 +74,7 @@ class FakeClient:
         return time.time()
 
     def get_ticket_data(self, event_id: int) -> TicketData:
+        self.ticket_calls += 1
         if self.ticket_responses:
             tickets = self.ticket_responses.pop(0)
         else:
@@ -111,7 +114,7 @@ def run_config(**overrides) -> RunConfig:
     return RunConfig(**payload)
 
 
-def run_ticket(client: FakeClient, config: RunConfig, tmp_path, logs=None):
+def run_ticket(client: FakeClient, config: RunConfig, tmp_path, logs=None, notifier=None):
     logs = logs if logs is not None else []
     runner = TicketRunner(
         config,
@@ -119,6 +122,7 @@ def run_ticket(client: FakeClient, config: RunConfig, tmp_path, logs=None):
         CredentialStore(tmp_path),
         log=logs.append,
         stop_event=threading.Event(),
+        notifier=notifier,
     )
     return runner.run(), logs
 
@@ -180,6 +184,60 @@ def test_native_app_success_saves_private_payment_handoff_without_logging_payloa
     assert secret not in joined_logs
     assert "PRIVATE_PAYMENT_MATERIAL" not in repr(result)
     assert client.presence_calls == 0
+
+
+def test_success_sends_generic_notification_once(tmp_path):
+    class RecordingNotifier:
+        def __init__(self):
+            self.states = []
+
+        def notify_state(self, state):
+            self.states.append(state)
+
+    notifier = RecordingNotifier()
+    client = FakeClient(
+        receipt=OrderReceipt(channel="alipay", order_id=4322, pay_payload="PRIVATE-ORDER-INFO")
+    )
+    client.protocol = "app"
+    result, _ = run_ticket(
+        client, run_config(payment_channel="alipay"), tmp_path, notifier=notifier
+    )
+    assert result.success is True
+    assert notifier.states == ["success"]
+
+
+def test_blocked_and_uncertain_states_notify_but_failed_policy_is_filtered_upstream(tmp_path):
+    class RecordingNotifier:
+        def __init__(self):
+            self.states = []
+
+        def notify_state(self, state):
+            self.states.append(state)
+
+    blocked = RecordingNotifier()
+    client = FakeClient(purchase_side_effects=[CppChallengeError("请完成人机校验")])
+    result, _ = run_ticket(client, run_config(), tmp_path, notifier=blocked)
+    assert result.state == "blocked"
+    assert blocked.states == ["blocked"]
+
+    uncertain = RecordingNotifier()
+    client = FakeClient(purchase_side_effects=[CppNetworkError("读取超时", uncertain=True)])
+    result, _ = run_ticket(client, run_config(), tmp_path, notifier=uncertain)
+    assert result.state == "uncertain"
+    assert uncertain.states == ["uncertain"]
+
+
+def test_notification_exception_never_changes_success_or_leaks_error_text(tmp_path):
+    class BrokenNotifier:
+        def notify_state(self, _state):
+            raise RuntimeError("secret-token-should-not-be-logged")
+
+    client = FakeClient()
+    result, logs = run_ticket(client, run_config(), tmp_path, notifier=BrokenNotifier())
+    assert result.success is True
+    joined = "\n".join(logs)
+    assert "通知发送异常（RuntimeError）" in joined
+    assert "secret-token" not in joined
 
 
 def test_sold_out_then_success_retries(tmp_path):
@@ -330,6 +388,107 @@ def test_restock_mode_polls_until_ticket_available(tmp_path):
     assert client.attempts == 1
 
 
+def test_restock_detection_logs_sale_signal_and_waiting_state(tmp_path):
+    client = FakeClient(
+        ticket_responses=[
+            [make_ticket(remainderNum=0, sellStartTime=None)],
+            [make_ticket(remainderNum=0, sellStartTime=None)],
+            [make_ticket(remainderNum=1, sellStartTime=None)],
+        ]
+    )
+    result, logs = run_ticket(client, run_config(submit_at_start=False), tmp_path)
+    assert result.success is True
+    joined = "\n".join(logs)
+    assert "开售检测：已进入售票时段，当前余票 0，等待放票" in joined
+    assert "开售检测：检测到已开售且余票充足，提交订单" in joined
+
+
+def test_not_started_then_sold_out_then_success_retries(tmp_path):
+    client = FakeClient(
+        purchase_side_effects=[
+            CppNotStartedError("开票时间未到"),
+            CppSoldOutError("库存不足"),
+            OrderReceipt(channel="wechat", order_id=1007, order_code="weixin://pay"),
+        ]
+    )
+    result, logs = run_ticket(client, run_config(), tmp_path)
+    assert result.success is True
+    assert result.attempts == 3
+    assert "开售检测：开票时间未到，继续检测" in "\n".join(logs)
+
+
+def _warmup_runner(tmp_path, tickets, **config_overrides):
+    client = FakeClient(tickets=tickets)
+    runner = TicketRunner(
+        run_config(**config_overrides),
+        client,
+        CredentialStore(tmp_path),
+        log=lambda _line: None,
+        stop_event=threading.Event(),
+    )
+    runner._wait_until = lambda _target: False  # type: ignore[method-assign]
+    return runner, client
+
+
+def test_prestart_refresh_keeps_unchanged_opening_time(tmp_path):
+    future_ms = int(time.time() * 1000) + 60_000
+    logs = []
+    runner, client = _warmup_runner(tmp_path, [make_ticket(sellStartTime=future_ms)])
+    runner._log = logs.append
+    target, stopped = runner._prestart_refresh(float(future_ms))
+    assert stopped is False
+    assert target == float(future_ms)
+    assert client.ticket_calls == 1
+    assert any("开售复检：票档仍存在，开售时间未变" in line for line in logs)
+
+
+def test_prestart_refresh_moves_later_when_official_time_is_delayed(tmp_path):
+    now_ms = int(time.time() * 1000)
+    initial_ms = now_ms + 60_000
+    delayed_ms = now_ms + 300_000
+    logs = []
+    runner, client = _warmup_runner(
+        tmp_path,
+        [make_ticket(sellStartTime=delayed_ms), make_ticket(sellStartTime=delayed_ms)],
+    )
+    runner._log = logs.append
+    target, stopped = runner._prestart_refresh(float(initial_ms))
+    assert stopped is False
+    assert target == float(delayed_ms)
+    assert any("官方票档开售时间调整为" in line and "继续等待" in line for line in logs)
+
+
+def test_prestart_refresh_never_shortens_manual_second_wave_start(tmp_path):
+    now_ms = int(time.time() * 1000)
+    manual_target = now_ms + 60_000
+    stale_api_start = now_ms - 3_600_000
+    logs = []
+    runner, _client = _warmup_runner(
+        tmp_path,
+        [make_ticket(sellStartTime=stale_api_start)],
+        start_time="2026-12-25 20:00:00",
+        warmup_seconds=10,
+    )
+    runner._log = logs.append
+    target, stopped = runner._prestart_refresh(float(manual_target))
+    assert stopped is False
+    assert target == float(manual_target)
+    assert any("保留手动计划时间" in line for line in logs)
+
+
+def test_prestart_refresh_disabled_does_not_query_or_wait(tmp_path):
+    target = time.time() * 1000 + 60_000
+    runner, client = _warmup_runner(
+        tmp_path,
+        [make_ticket()],
+        warmup_seconds=0,
+    )
+    result_target, stopped = runner._prestart_refresh(target)
+    assert stopped is False
+    assert result_target == target
+    assert client.ticket_calls == 0
+
+
 def test_parse_start_time_rejects_bad_format():
     assert parse_start_time("2026-12-23 18:00:00") == 1798020000000
     try:
@@ -350,3 +509,19 @@ def test_run_manager_reports_success(tmp_path):
     assert snapshot.state == "success"
     assert snapshot.result is not None and snapshot.result.success is True
     assert "流程结束" in snapshot.logs
+
+
+def test_run_manager_notifier_init_failure_does_not_block_ticket_success(tmp_path):
+    def broken_factory(_log):
+        raise RuntimeError("bad notification config secret-token")
+
+    manager = RunManager(CredentialStore(tmp_path), notifier_factory=broken_factory)
+    manager.start(run_config(), FakeClient())
+    deadline = time.monotonic() + 3
+    while manager.is_running and time.monotonic() < deadline:
+        time.sleep(0.02)
+    snapshot = manager.snapshot()
+    assert snapshot.state == "success"
+    assert snapshot.result is not None and snapshot.result.success is True
+    assert "通知初始化失败（RuntimeError）" in snapshot.logs
+    assert "secret-token" not in snapshot.logs

@@ -12,6 +12,9 @@
   常用购票人和请求头/ Cookie，**不包含实际下单请求**。
 - `GET /rest/my`、`GET /api/event/getEventMainDetail.do`、`GET /allcpp/ticket/getTicketTypeList.do`、
   `GET /allcpp/user/purchaser/getList.do` 已用导入会话真实只读验证。
+- 原生登录前半段已真实只读验证：`GET /api/event/getRecommendEventMain.do?type=0` 能初始化匿名设备 Cookie；
+  `GET /api/checkAccount/phone` 能识别抓包中已注册手机号。发送短信与提交验证码按抓包实现并模拟测试，
+  开发中没有发真实短信，真实短信送达/验证码登录后段需用户在本人设备完成一次验证。
 - 下单 endpoint、签名算法、JSON 请求体和 `result.orderInfo` 来自 [RanaRun](https://github.com/miaowuawa/RanaRun)
   的 `utils/signer/gen.py`、`utils/ticket/purchase.py`、`utils/urls.py`，并与公开 CP33 套件
   `zzy2670/CP33-CPP-Helper` 内置 RanaRun 的 2026-12-17 实战交接记录交叉核对；
@@ -41,6 +44,34 @@ Connection: keep-alive
 
 不发送网页 SPA 的 `Origin`、`Referer`、`Sec-Fetch-*` 或 `ErrorWrap`。下单 POST 显式带
 `Content-Type: application/json`。本项目仅重放本人账号的普通请求签名，**不会伪造设备证明或绕过任何校验**。
+
+### 原生 App 手机号短信登录（网页/CLI 使用）
+
+抓包显示 App 登录前先通过公开接口获得匿名设备 Cookie，再在同一个会话中发短信、查账号并登录：
+
+```http
+GET https://www.allcpp.cn/api/event/getRecommendEventMain.do?type=0
+```
+
+该公开请求使用原生设备头，响应会设置 `.allcpp.cn` 下长期的 `JALKSJFJASKDFJKALSJDFLJSF` 设备 Cookie，
+以及 `acw_tc`、`cdn_sec_tc`、`JSESSIONID`。抓包中发短信前已有该设备 Cookie，本项目新登录时现取而不是硬编码。
+
+```http
+GET https://user.allcpp.cn/api/checkAccount/phone?country=86&phone=<手机号>
+GET https://user.allcpp.cn/api/code/phone?country=86&phone=<手机号>
+POST https://user.allcpp.cn/api/login/phone/code
+Content-Type: application/x-www-form-urlencoded
+
+country=86&phone=<手机号>&phoneCode=<短信验证码>
+```
+
+- 发短信是原生 GET，不带旧网页的签名字段；成功正文如 `SUCCESS:提交成功！`，失败/限流会返回 HTTP/JSON 错误。
+- 登录表单字段为 `country`、`phone`、`phoneCode`，在请求体而不是 URL 查询串；请求和后续请求共用同一会话 Cookie。
+- 成功响应 JSON 含 `token`，并 `Set-Cookie` 更新 `JSESSIONID`/`token`。抓包后续请求的 `token` Cookie 是带双引号的
+  原 token 值（token 本身可能含 `+`、`/`、`=`）；客户端写入正式凭据时同样用带引号值，并保留从 www 域取得的
+  `JSESSIONID`/网关 Cookie/匿名设备 Cookie，随后调用 `/rest/my` 校验。
+- Cookie 的域名/优先级与原始引号由 `cpp_ticket/app_auth.py` 处理；错误信息不包含手机号、验证码、token 或带查询参数的 URL。
+- 网页端连续“发送验证码 → 输入验证码登录”必须复用同一个 `AppAuthClient`（内存中的待验证会话），重启页面/进程后需重新发送。
 
 ### 只读接口
 
@@ -342,5 +373,7 @@ GET https://www.allcpp.cn/api/tk/getList.do?type=0&sort=0&index=1&size=30
 
 - 2026-12-24：新增原生 iOS App 默认客户端、HAR 导入、原生签名/JSON 下单与官方 App 支付交接；
   只真实只读验证了会话/票档/购票人，下单路径来自 RanaRun 并用 mock 测试。
+- 2026-12-24（后续）：按抓包补齐原生登录（匿名设备 Cookie 初始化、手机号检查已真实只读验证；短信发送/验证码登录
+  后段模拟测试未真发短信）；新增开售前票档/时间复检、通知渠道与购票人别名，均不改变真实下单安全边界。
 - 2026-12-23：整理自当前 CPP Web SPA 的公开打包文件与只读接口探测；当前票档接口在带上
   `ErrorWrap: json` 时可匿名读取。若平台后续修改字段或新增校验，需要同步更新客户端。
