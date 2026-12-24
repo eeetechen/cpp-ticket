@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import stat
 import threading
 import time
 
@@ -60,6 +62,8 @@ class FakeClient:
             channel="wechat", order_id=1001, order_code="weixin://pay/test"
         )
         self.attempts = 0
+        self.protocol = "web"
+        self.presence_calls = 0
 
     def sync_user(self):
         return self.credentials
@@ -88,6 +92,7 @@ class FakeClient:
         return self.receipt
 
     def sync_order_presence(self, order_id: int):
+        self.presence_calls += 1
         return {"id": order_id}
 
 
@@ -142,6 +147,39 @@ def test_alipay_success_writes_html(tmp_path):
     assert result.success is True
     assert result.pay_html_path
     assert "<form" in (tmp_path / "pay" / "alipay_1002.html").read_text(encoding="utf-8")
+
+
+def test_native_app_success_saves_private_payment_handoff_without_logging_payload(tmp_path):
+    secret = "alipay_sdk=PRIVATE_PAYMENT_MATERIAL&sign=secret"
+    receipt = OrderReceipt(
+        channel="alipay",
+        order_id=4321,
+        pay_payload=secret,
+        raw={"orderInfo": secret, "orderId": "4321"},
+    )
+    client = FakeClient(receipt=receipt)
+    client.protocol = "app"
+    result, logs = run_ticket(client, run_config(payment_channel="alipay"), tmp_path)
+
+    assert result.success is True
+    assert result.state == "success"
+    assert result.order_id == 4321
+    assert result.payment_file
+    payment_file = tmp_path / "pay" / "app_order_4321.json"
+    assert result.payment_file == str(payment_file)
+    assert stat.S_IMODE(payment_file.stat().st_mode) == 0o600
+    saved = json.loads(payment_file.read_text(encoding="utf-8"))
+    assert saved["protocol"] == "app-ios"
+    assert saved["order_info"] == secret
+    assert saved["raw"]["orderInfo"] == secret
+    assert saved["order_id"] == 4321
+    joined_logs = "\n".join(logs)
+    assert "原生 App 下单成功" in joined_logs
+    assert "官方 CPP App" in joined_logs
+    assert "待付款" in joined_logs
+    assert secret not in joined_logs
+    assert "PRIVATE_PAYMENT_MATERIAL" not in repr(result)
+    assert client.presence_calls == 0
 
 
 def test_sold_out_then_success_retries(tmp_path):
@@ -213,6 +251,19 @@ def test_uncertain_network_error_stops_without_retry(tmp_path):
     assert "待付款" in result.message
 
 
+def test_uncertain_protocol_error_stops_without_retry(tmp_path):
+    from cpp_ticket.exceptions import CppProtocolError
+
+    client = FakeClient(purchase_side_effects=[CppProtocolError("下单响应不明确", uncertain=True)])
+    result, _ = run_ticket(client, run_config(payment_channel="alipay"), tmp_path)
+    assert result.success is False
+    assert result.state == "uncertain"
+    assert result.uncertain is True
+    assert result.attempts == 1
+    assert client.attempts == 1
+    assert "待付款" in result.message
+
+
 def test_connect_timeout_is_retried(tmp_path):
     client = FakeClient(
         purchase_side_effects=[
@@ -232,6 +283,34 @@ def test_realname_ticket_requires_matching_purchasers(tmp_path):
     assert result.state == "failed"
     assert result.attempts == 0
     assert "购票人" in result.message
+
+
+def test_rate_limit_backoff_is_exponential_and_capped(tmp_path):
+    class RecordingStop:
+        def __init__(self):
+            self.waits = []
+
+        def is_set(self):
+            return False
+
+        def wait(self, seconds):
+            self.waits.append(seconds)
+            return False
+
+    stop = RecordingStop()
+    runner = TicketRunner(
+        run_config(),
+        FakeClient(),
+        CredentialStore(tmp_path),
+        log=lambda _line: None,
+        stop_event=stop,
+    )
+    for _ in range(6):
+        runner._backoff()
+    assert stop.waits == [2.0, 4.0, 8.0, 16.0, 30.0, 30.0]
+    runner._reset_backoff()
+    runner._backoff()
+    assert stop.waits[-1] == 2.0
 
 
 def test_restock_mode_polls_until_ticket_available(tmp_path):

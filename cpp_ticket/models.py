@@ -163,12 +163,12 @@ class Credentials:
     uses them, but only for this local process and never sent anywhere else.
     """
 
-    token: str = ""
+    token: str = field(default="", repr=False)
     account: str = ""
     user_id: int = 0
     nickname: str = ""
     account_status: int = 0
-    cookies: dict[str, str] = field(default_factory=dict)
+    cookies: dict[str, str] = field(default_factory=dict, repr=False)
     updated_at: float = 0.0
     verified: bool = False
 
@@ -411,6 +411,10 @@ class OrderReceipt:
     order_code: str = ""
     pay_url: str = ""
     pay_html: str = ""
+    # Native App orders return an Alipay SDK ``orderInfo`` string.  It is
+    # payment material, so it is kept in memory / written to a private file and
+    # never included in logs or summaries.
+    pay_payload: str = field(default="", repr=False)
     message: str = ""
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
 
@@ -509,6 +513,7 @@ class RunResult:
     qr_path: str = ""
     pay_url: str = ""
     pay_html_path: str = ""
+    payment_file: str = ""
     elapsed_seconds: float = 0.0
     attempts: int = 0
     uncertain: bool = False

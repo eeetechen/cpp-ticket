@@ -12,6 +12,8 @@ from typing import Any
 
 from util.paths import project_root
 
+from .app_protocol import AppDeviceProfile
+from .constants import APP_DEVICE_PROFILE_FILE
 from .models import Credentials
 
 DATA_DIR_ENV = "CPP_TICKET_DATA_DIR"
@@ -83,6 +85,14 @@ def _load_json(path: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def write_private_json(path: str | Path, payload: dict[str, Any]) -> Path:
+    """Atomically write an owner-only JSON file for local private state."""
+
+    target = Path(path).expanduser()
+    _atomic_write_json(target, payload, private=True)
+    return target
+
+
 class CredentialStore:
     """Store login state and last-used UI settings in the user's data dir."""
 
@@ -90,6 +100,7 @@ class CredentialStore:
         self.root = Path(root).expanduser().resolve() if root else data_dir()
         self.credentials_path = self.root / "credentials.json"
         self.settings_path = self.root / "settings.json"
+        self.app_profile_path = self.root / APP_DEVICE_PROFILE_FILE
         self.pay_dir = self.root / "pay"
 
     def ensure_dir(self) -> None:
@@ -117,6 +128,17 @@ class CredentialStore:
     def save_settings(self, settings: dict[str, Any]) -> None:
         self.ensure_dir()
         _atomic_write_json(self.settings_path, settings, private=False)
+
+    def load_app_profile(self) -> AppDeviceProfile:
+        """Load the captured native App device profile, or use safe defaults."""
+
+        if not self.app_profile_path.is_file():
+            return AppDeviceProfile()
+        return AppDeviceProfile.from_mapping(_load_json(self.app_profile_path))
+
+    def save_app_profile(self, profile: AppDeviceProfile) -> None:
+        self.ensure_dir()
+        write_private_json(self.app_profile_path, profile.to_dict())
 
 
 def _cookie_items_from_json(data: Any) -> dict[str, str]:
@@ -277,4 +299,5 @@ __all__ = [
     "extract_login_state",
     "load_login_export",
     "parse_cookie_string",
+    "write_private_json",
 ]

@@ -4,6 +4,31 @@ from __future__ import annotations
 
 APP_NAME = "CPP抢票助手"
 
+# Native iOS App protocol observed in the 2026-12-24 Stream capture (App 3.27.8).
+# The web endpoints and H5 signing above remain available for reference and
+# older tests, but the native mobile protocol is the default ordering path.
+APP_VERSION = "3.27.8"
+APP_DEVICE_VERSION = "27.0.1"
+APP_DEVICE_SPEC = "iOS"
+APP_MOBILE_SOURCE = "iOS"
+APP_EQUIPMENT_TYPE = "0"
+APP_HEADER_VALUE = "mobile"
+APP_USER_AGENT = "CPP/3.27.8 (iPhone; iOS 27.0.1; Scale/3.00)"
+APP_DEVICE_PROFILE_FILE = "app_profile.json"
+APP_CONFIG_FILE = "app_config.json"
+
+# Native App order endpoint and signing ingredients.  These were obtained from
+# the public RanaRun iOS protocol research (miaowuawa/RanaRun); an order request
+# was not replayed against a live account while adding this client.
+APP_ORDER_PATH = "/api/ticket/pay/ali.do"
+APP_SIGN_PREFIX = "cpp2C0T2y5u0m7a2d9l"
+APP_SIGN_SUFFIX = "mKSEDLushKSIJSISHMNFEDNSUYQEAVJSfwp"
+APP_NONCE_ALPHABET = "ABCDEFGHJKMNPQRSTWXYZ"
+APP_NONCE_LENGTH = 5
+APP_EVENT_DETAIL_PATH = "/api/event/getEventMainDetail.do"
+APP_EVENT_PARAM = "eventmainid"
+APP_JSON_CONTENT_TYPE = "application/json"
+
 # AllCPP serves the SPA and legacy ticket APIs from different hosts but shares
 # authentication cookies at the ``.allcpp.cn`` domain level.
 WEB_BASE = "https://www.allcpp.cn"
@@ -72,6 +97,8 @@ NOT_STARTED_HINTS = (
     "未开售",
     "尚未开售",
     "还未开售",
+    "开票时间未到",
+    "尚未开票",
     "不在售卖时间",
     "不在售票时间",
 )
@@ -83,6 +110,8 @@ LIMIT_HINTS = (
     "已购买",
     "已经购买",
     "达到上限",
+    "重复",
+    "订单已存在",
 )
 
 TERMINAL_MESSAGE_HINTS = (
@@ -123,6 +152,23 @@ DEFAULT_HEADERS = {
 
 __all__ = [
     "APP_NAME",
+    "APP_CONFIG_FILE",
+    "APP_DEVICE_PROFILE_FILE",
+    "APP_DEVICE_SPEC",
+    "APP_DEVICE_VERSION",
+    "APP_EQUIPMENT_TYPE",
+    "APP_EVENT_DETAIL_PATH",
+    "APP_EVENT_PARAM",
+    "APP_HEADER_VALUE",
+    "APP_JSON_CONTENT_TYPE",
+    "APP_MOBILE_SOURCE",
+    "APP_NONCE_ALPHABET",
+    "APP_NONCE_LENGTH",
+    "APP_ORDER_PATH",
+    "APP_SIGN_PREFIX",
+    "APP_SIGN_SUFFIX",
+    "APP_USER_AGENT",
+    "APP_VERSION",
     "AUTH_COOKIE_NAMES",
     "AUTH_MESSAGE_HINTS",
     "BLOCKED_MESSAGE_HINTS",

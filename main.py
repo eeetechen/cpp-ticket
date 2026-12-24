@@ -54,7 +54,7 @@ def _configure_logging() -> None:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="cppt",
-        description="CPP抢票助手：无差别同人站本地 Web 界面 + 抢票执行器",
+        description="CPP抢票助手：无差别同人站原生 App 协议抢票 + 本地 Web 界面",
     )
     sub = parser.add_subparsers(dest="command")
     ui = sub.add_parser("ui", help="启动本地浏览器界面（默认）")
@@ -76,6 +76,9 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="启动后不自动打开浏览器",
     )
+    from cpp_ticket.app_cli import add_app_parser
+
+    add_app_parser(sub)
     return parser
 
 
@@ -100,6 +103,13 @@ def main(argv: list[str] | None = None) -> None:
 
     parser = _build_parser()
     args = parser.parse_args(raw)
+    if args.command == "app":
+        from cpp_ticket.app_cli import run_app_command
+
+        exit_code = run_app_command(args)
+        if exit_code:
+            raise SystemExit(exit_code)
+        return
     if args.command in (None, "ui"):
         try:
             _configure_logging()

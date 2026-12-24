@@ -339,7 +339,10 @@ class CppClient:
             raise CppNotStartedError(text)
         if any(hint in text for hint in LIMIT_HINTS):
             raise CppLimitError(text)
-        if any(hint in text for hint in ("频繁", "操作过快", "稍后再试", "请求过多")):
+        if any(
+            hint in text
+            for hint in ("频繁", "操作过快", "稍后再试", "请求过多", "通道拥挤", "拥挤")
+        ):
             raise CppRateLimitError(text)
         if any(hint in text for hint in TERMINAL_MESSAGE_HINTS):
             raise CppApiError(text, code=code)
@@ -390,6 +393,14 @@ class CppClient:
         if response.status_code == 403:
             if any(hint in message for hint in BLOCKED_MESSAGE_HINTS):
                 raise CppChallengeError(message)
+            # The native ticket gateway also uses HTTP 403 for temporary
+            # traffic control ("通道拥挤").  Back off instead of discarding
+            # the saved login or hammering the order endpoint.
+            if any(
+                hint in message
+                for hint in ("频繁", "操作过快", "稍后再试", "请求过多", "通道拥挤", "拥挤")
+            ):
+                raise CppRateLimitError(message or "通道拥挤，请稍后再试")
             raise CppAuthError(message or "请求被拒绝，可能是登录态失效或风控")
         if response.status_code == 429:
             raise CppRateLimitError(message or "操作过于频繁，请稍后再试")

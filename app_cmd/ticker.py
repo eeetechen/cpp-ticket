@@ -21,6 +21,7 @@ import gradio as gr
 import loguru
 
 from app_version import get_app_version
+from cpp_ticket.app_client import AppCppClient
 from cpp_ticket.client import CppClient
 from cpp_ticket.constants import (
     APP_NAME,
@@ -221,8 +222,10 @@ def _load_credentials() -> Credentials:
     return STORE.load()
 
 
-def _client_from_store() -> CppClient:
-    return CppClient(_load_credentials())
+def _client_from_store() -> AppCppClient:
+    """Use the native App protocol for ticket, buyer and order operations."""
+
+    return AppCppClient(_load_credentials(), profile=STORE.load_app_profile())
 
 
 def _login_error_text(exc: Exception) -> str:
@@ -800,7 +803,7 @@ def _on_start(
             start_time=str(start_time or "").strip(),
             interval_ms=interval,
             duration_minutes=duration,
-            payment_channel=str(payment_channel or "wechat"),
+            payment_channel="alipay",
             submit_at_start=bool(submit_at_start),
         )
         RUNNER.start(config, client)
@@ -814,7 +817,7 @@ def _on_start(
         "start_time": str(start_time or "").strip(),
         "interval_ms": interval,
         "duration_minutes": duration,
-        "payment_channel": str(payment_channel or "wechat"),
+        "payment_channel": "alipay",
         "submit_at_start": bool(submit_at_start),
     }
     STORE.save_settings(settings)
@@ -876,7 +879,13 @@ def _result_html(result: RunResult | None) -> str:
             "支付页和二维码有时效。</div>"
         )
     elif order and order.channel == "alipay":
-        lines.append("<div>请点击下方「打开支付页面」完成支付。</div>")
+        if order.pay_payload:
+            lines.append(
+                "<div><strong>原生 App 下单成功。</strong>请立刻打开手机上的官方 CPP App →"
+                "「我的票单」→「待付款」完成支付；本工具不会自动付款。</div>"
+            )
+        else:
+            lines.append("<div>请点击下方「打开支付页面」完成支付。</div>")
     if order:
         lines.append(f"<div>支付方式：{_e(PAY_CHANNELS.get(order.channel, order.channel))}</div>")
     lines.append(
@@ -959,9 +968,10 @@ def _guide_markdown() -> str:
     return f"""
 ## 使用步骤
 
-1. **登录**：在「账号登录」使用账号密码或短信验证码登录；如果触发人机验证，可先在浏览器
-   打开 [{LOGIN_URL}]({LOGIN_URL}) 登录，再从开发者工具复制 Cookie（至少包含
-   `token` 和 `JSESSIONID`）导入。也可以在 APP 里登录后导出 Cookie。
+1. **登录（原生 App 会话）**：本分支默认用原生 iOS App 协议加载活动、票档和下单。
+   最稳妥的是先在终端运行 `./cpp-app import-har <抓包.har>` 导入本人 App 抓包，再做只读校验。
+   也可以在「账号登录」用密码/短信/Cookie 登录；若原生 App 网关校验不通过，请改用 HAR 导入，
+   不要反复试短信或提交订单。
 2. **加载活动**：在「活动与票档」粘贴 CPP 活动链接或活动 ID，点击「加载活动与票档」。
    支持形如 `https://cp.allcpp.cn/#/ticket/detail?event=7454` 或
    `https://www.allcpp.cn/allcpp/event/eventMain.do?eventMainId=7454` 的链接。
@@ -969,10 +979,10 @@ def _guide_markdown() -> str:
    勾选人数必须等于购票数量；开售后通常不能修改观演人。确认后可在本页底部点击
    「导出当前配置（JSON）」保存一份配置。
 4. **开始抢票**：确认开售时间（自动从票档信息填入，按北京时间 UTC+8 解释），
-   选择支付方式后点击「开始抢票」。也可以在「开始抢票」页顶部导入之前导出的 JSON 配置，
+   支付方式固定为原生 App 的支付宝下单，点击「开始抢票」。也可以在「开始抢票」页顶部导入之前导出的 JSON 配置，
    导入后先核对概要，再点击开始。
-5. **支付**：成功后界面会显示订单号与支付信息。微信支付会生成支付页面/二维码；支付宝会生成
-   支付页面，点击「打开支付页面」按钮打开。**本工具不会自动付款。**
+5. **支付**：成功后立刻打开手机官方 CPP App →「我的票单」→「待付款」核对并付款。
+   **本工具不会自动付款，也不会代做支付链接转换。**
 
 ## 两种运行方式
 
@@ -1001,8 +1011,8 @@ def _guide_markdown() -> str:
 - **没有购票人**：先在 CPP 官网/App 的「购票人管理」中添加实名信息，再点击刷新。
 - **下单提示需要实名**：勾选人数与购票数量不一致，或账号未添加所需观演人。
 - **需要答题**：请先到 CPP 官网/App 完成答题，账号状态变为正式用户后再抢票。
-- **支付宝付款页面打不开**：允许本机默认浏览器打开 `file://` 页面，或手动复制订单号到
-  CPP 官网付款。
+- **原生 App 下单成功但没看到订单**：立刻到官方 CPP App 的「待付款」刷新核实；若请求结果
+  不确定，不要重复运行，先核对订单。
 
 ## 关于
 
@@ -1027,7 +1037,7 @@ def ui_cmd(
     initial_quantity = int(settings.get("quantity") or 1)
     initial_interval = int(settings.get("interval_ms") or DEFAULT_INTERVAL_MS)
     initial_duration = int(settings.get("duration_minutes") or DEFAULT_DURATION_MINUTES)
-    initial_channel = str(settings.get("payment_channel") or "wechat")
+    initial_channel = "alipay"
     initial_start_time = str(settings.get("start_time") or "")
     icon_path = resource_path("assets", "icon.png")
     favicon = str(icon_path) if icon_path.is_file() else None
@@ -1234,10 +1244,9 @@ def ui_cmd(
                         payment_channel_input = gr.Radio(
                             label="支付方式",
                             choices=[
-                                ("微信支付（H5/扫码）", "wechat"),
-                                ("支付宝", "alipay"),
+                                ("原生 App 支付宝下单（创建订单后在官方 App 手动付款）", "alipay"),
                             ],
-                            value=initial_channel if initial_channel in PAY_CHANNELS else "wechat",
+                            value=initial_channel,
                         )
                         submit_at_start_input = gr.Checkbox(
                             label="开售瞬间直接下单重试",
@@ -1260,7 +1269,7 @@ def ui_cmd(
                     run_feedback = gr.Markdown("")
                     gr.Markdown(
                         "<div class='cpp-warning'>开售时间按北京时间（UTC+8）计算。"
-                        "下单成功后本工具会停止继续下单并显示支付信息；本工具不会自动付款。"
+                        "下单成功后本工具会停止继续下单；请立刻到官方 CPP App「待付款」完成支付；本工具不会自动付款。"
                         "如果下单请求结果不确定，程序会停止以免重复下单。</div>"
                     )
                 run_status = gr.HTML(_status_html("idle", None))

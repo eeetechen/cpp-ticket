@@ -40,7 +40,7 @@ from .models import (
     TicketType,
     parse_time_ms,
 )
-from .store import CredentialStore
+from .store import CredentialStore, write_private_json
 
 CN_TZ = timezone(timedelta(hours=8), name="Asia/Shanghai")
 MAX_LOG_LINES = 800
@@ -98,6 +98,7 @@ class TicketRunner:
         self._attempts = 0
         self._last_error = ""
         self._last_error_log = 0.0
+        self._rate_limit_streak = 0
 
     # ------------------------------------------------------------------
     def run(self) -> RunResult:
@@ -137,6 +138,17 @@ class TicketRunner:
                     uncertain=True,
                 )
             return self._finish(False, "failed", str(exc), started)
+        except CppProtocolError as exc:
+            if exc.uncertain:
+                return self._finish(
+                    False,
+                    "uncertain",
+                    f"{exc}。下单响应无法确认，为避免重复下单已停止；"
+                    "请立即到「我的票单 → 待付款」核实。",
+                    started,
+                    uncertain=True,
+                )
+            return self._finish(False, "failed", str(exc), started)
         except CppError as exc:
             return self._finish(False, "failed", str(exc), started)
         except Exception as exc:  # pragma: no cover - last-resort UI safety
@@ -155,6 +167,7 @@ class TicketRunner:
         qr_path: str = "",
         pay_url: str = "",
         pay_html_path: str = "",
+        payment_file: str = "",
         uncertain: bool = False,
     ) -> RunResult:
         return RunResult(
@@ -165,6 +178,7 @@ class TicketRunner:
             qr_path=qr_path,
             pay_url=pay_url,
             pay_html_path=pay_html_path,
+            payment_file=payment_file,
             elapsed_seconds=time.monotonic() - started,
             attempts=self._attempts,
             uncertain=uncertain,
@@ -187,7 +201,19 @@ class TicketRunner:
         self._log(account)
 
         self._log(f"加载活动 {config.event_id} 的票档")
-        ticket_data = self.client.get_ticket_data(config.event_id)
+        while True:
+            try:
+                ticket_data = self.client.get_ticket_data(config.event_id)
+                self._reset_backoff()
+                break
+            except CppRateLimitError as exc:
+                self._note_error(f"加载票档被限流：{exc}")
+                self._backoff()
+            except CppNetworkError as exc:
+                self._note_error(f"加载票档网络异常：{exc}")
+                self._sleep_interval()
+            if self._stop.is_set():
+                return self._finish(False, "stopped", "已停止", started)
         ticket = ticket_data.find(config.ticket_type_id)
         if ticket is None:
             raise CppApiError("所选票档已不存在，请重新加载票档")
@@ -252,7 +278,19 @@ class TicketRunner:
                 )
 
             if not config.submit_at_start:
-                ticket_data = self.client.get_ticket_data(config.event_id)
+                try:
+                    ticket_data = self.client.get_ticket_data(config.event_id)
+                    self._reset_backoff()
+                except CppRateLimitError as exc:
+                    self._note_error(f"余票查询被限流：{exc}（已退避）")
+                    self._backoff()
+                    continue
+                except CppAuthError:
+                    raise
+                except CppNetworkError as exc:
+                    self._note_error(f"余票查询网络异常：{exc}")
+                    self._sleep_interval()
+                    continue
                 current = ticket_data.find(config.ticket_type_id)
                 if current is None:
                     return self._finish(False, "failed", "所选票档已不存在", started)
@@ -312,8 +350,19 @@ class TicketRunner:
                 self._sleep_interval()
                 continue
 
-            qr_path, pay_html_path = self._prepare_payment(receipt)
-            if receipt.channel == "wechat" and (receipt.order_code or receipt.pay_url):
+            qr_path, pay_html_path, payment_file = self._prepare_payment(receipt)
+            is_native_app = bool(receipt.pay_payload) or (
+                getattr(self.client, "protocol", "web") == "app"
+            )
+            if is_native_app:
+                self._log("原生 App 下单成功，官方接口已返回明确成功响应")
+                self._log(
+                    "请立刻打开手机官方 CPP App →「我的票单」→「待付款」完成支付；"
+                    "本工具不会自动付款"
+                )
+                if not payment_file:
+                    self._log("本地支付信息文件未生成，但订单可能已创建；请直接以官方 App 为准")
+            elif receipt.channel == "wechat" and (receipt.order_code or receipt.pay_url):
                 self._log("下单成功，已生成微信支付二维码")
             elif receipt.channel == "alipay" and (receipt.pay_html or receipt.pay_url):
                 self._log("下单成功，已生成支付宝付款页面")
@@ -321,7 +370,10 @@ class TicketRunner:
                 self._log("下单成功")
             if receipt.order_id:
                 self._log(f"订单号：{receipt.order_id}，请在订单关闭前完成支付")
-                self._verify_order(receipt.order_id)
+                if getattr(self.client, "protocol", "web") != "app":
+                    self._verify_order(receipt.order_id)
+            elif is_native_app:
+                self._log("接口未返回数字订单号，请直接用官方 CPP App 的「待付款」核对并支付")
             return self._finish(
                 True,
                 "success",
@@ -331,6 +383,7 @@ class TicketRunner:
                 qr_path=qr_path,
                 pay_url=receipt.pay_url,
                 pay_html_path=pay_html_path,
+                payment_file=payment_file,
             )
 
     # ------------------------------------------------------------------
@@ -379,7 +432,13 @@ class TicketRunner:
         self._stop.wait(self.config.interval_ms / 1000)
 
     def _backoff(self) -> None:
-        self._stop.wait(max(1.0, self.config.interval_ms * 2 / 1000))
+        self._rate_limit_streak += 1
+        delay = min(30.0, 2.0 * (2 ** (self._rate_limit_streak - 1)))
+        self._log(f"触发限流/拥堵，退避 {delay:.0f} 秒后重试")
+        self._stop.wait(delay)
+
+    def _reset_backoff(self) -> None:
+        self._rate_limit_streak = 0
 
     def _note_error(self, message: str) -> None:
         now = time.monotonic()
@@ -388,9 +447,10 @@ class TicketRunner:
             self._last_error = message
             self._last_error_log = now
 
-    def _prepare_payment(self, receipt: OrderReceipt) -> tuple[str, str]:
+    def _prepare_payment(self, receipt: OrderReceipt) -> tuple[str, str, str]:
         qr_path = ""
         pay_html_path = ""
+        payment_file = ""
         try:
             self.store.pay_dir.mkdir(parents=True, exist_ok=True)
             qr_payload = receipt.order_code or (
@@ -404,11 +464,25 @@ class TicketRunner:
                 target = self.store.pay_dir / f"alipay_{receipt.order_id or int(time.time())}.html"
                 target.write_text(receipt.pay_html, encoding="utf-8")
                 pay_html_path = str(target)
+            if receipt.pay_payload or getattr(self.client, "protocol", "web") == "app":
+                stamp = receipt.order_id or int(time.time() * 1000)
+                target = self.store.pay_dir / f"app_order_{stamp}.json"
+                payload = {
+                    "created_at": datetime.now(CN_TZ).isoformat(timespec="seconds"),
+                    "protocol": "app-ios",
+                    "channel": receipt.channel,
+                    "order_id": receipt.order_id,
+                    "order_info": receipt.pay_payload,
+                    "message": receipt.message,
+                    "raw": receipt.raw,
+                }
+                write_private_json(target, payload)
+                payment_file = str(target)
         except OSError as exc:
             self._log(f"生成本地支付文件失败，但订单已创建：{exc}")
         except Exception as exc:  # qrcode/Pillow errors
             self._log(f"生成支付二维码失败，但订单已创建：{exc}")
-        return qr_path, pay_html_path
+        return qr_path, pay_html_path, payment_file
 
     def _verify_order(self, order_id: int) -> None:
         try:

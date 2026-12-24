@@ -1,176 +1,140 @@
-# CPP抢票助手（cpp-ticket）
+# CPP抢票助手 · 原生 App 下单版
 
-面向 **无差别同人站（AllCPP / CPP）** 的本地抢票工具。基于 `b_ticket`（上游为
-[biliTickerBuy](https://github.com/mikumifa/biliTickerBuy)）的界面、打包与 macOS 适配思路，
-并复用 `xiaomang-ticket` 的跨平台结构重构而来。**原 `b_ticket` 与 `xiaomang-ticket` 仓库未被修改**，
-本仓库是独立的新项目。
+面向 **无差别同人站（AllCPP / CPP）** 的本地抢票工具。这个 fork 基于
+[mengmengjiang1999/cpp-ticket](https://github.com/mengmengjiang1999/cpp-ticket)，把默认下单路径从已经无法下单的
+网页 H5 接口改成了 **模拟 iOS App 的原生协议**。网页协议代码和原有测试仍保留作对照。
 
-> **非官方工具，仅供个人学习与自用**
-> 自动化抢票可能违反 AllCPP 及活动主办方的规则，存在账号被风控、限制或封禁的风险。
-> 严禁用于代抢牟利、倒卖、商业化或任何违法用途。请遵守当地法律和平台规则，控制请求频率。
-> 本工具**不内置、不会尝试破解验证码**；遇到人机校验/答题时只会停止并提示人工处理。
+> **非官方工具，仅供个人学习与自用。**
+> 自动化抢票可能违反 AllCPP 及主办方的规则，存在限流、风控或账号限制的风险。
+> 请遵守当地法律和平台规则、控制请求频率；严禁代抢牟利、倒卖或商业化。
+> 本工具不破解验证码、不代答、不伪造设备证明、不代付款，也不保证买到票。
 
-![CPP抢票助手界面](docs/screenshot.png)
+## 这个分支做了什么
 
-## 功能
+- **原生 iOS App 协议**：使用抓包中的 `appVersion`、`deviceVersion`、`deviceSpec`、
+  `equipmentType`、`appHeader`、`mobileSource` 与 `User-Agent`，而不是浏览器 `Origin`/`Referer`/`Sec-Fetch-*` 头。
+- **HAR 会话导入**：从本人 Stream 抓包中选最新的已登录 AllCPP App 请求，保留原样 Cookie（包括 App 带引号的
+  `token`）和非敏感设备头；登录态与设备配置只写入本机私有目录（POSIX 权限 `0600`）。
+- **App 签名下单**：订单提交到 `POST https://www.allcpp.cn/api/ticket/pay/ali.do`，JSON body 使用毫秒时间戳、
+  5 位 nonce、反向转大写 MD5 签名。算法和密钥常量参考 [RanaRun](https://github.com/miaowuawa/RanaRun)。
+- **支付宝手动支付交接**：成功后把接口返回的 `orderInfo` 保存到本机私有文件，**不打印支付载荷**；
+  请立刻在手机官方 CPP App 的「我的票单 → 待付款」完成付款。本分支不内置自动付款或第三方支付链接转换。
+- **终端向导与预检**：`./cpp-app prepare` 交互选择票档、数量、实名购票人、时间与模式；`preflight` 只读检查配置；
+  `run` 不加 `--live` 只演练，绝不发下单请求。
+- **防重复下单**：HTTP 5xx、读超时、断线、无法解析或缺少明确成功标识的响应都按“结果不确定”处理并停止重试；
+  遇到人机校验、答题、限购/重复订单也会停止；403/429 的限流拥堵会指数退避（2 → 4 → 8 → 16 → 30 秒，单次封顶 30 秒）。
 
-- **多种登录方式**：账号密码登录、中国大陆手机号短信验证码登录；也支持从浏览器导入
-  `token` + `JSESSIONID` Cookie，并在导入时向 AllCPP 校验有效性。
-- **登录态文件迁移**：导出的登录态 JSON 可在自己的可信设备间恢复；文件等同账号密码，
-  界面会明确提示，导入时仍会重新校验。
-- **加载活动与票档**：支持粘贴 CPP 活动链接或活动 ID（例如 `7454` 或
-  `https://cp.allcpp.cn/#/ticket/detail?event=7454`），读取活动信息、票档、价格、
-  余票、限购、开售时间与实名要求。
-- **实名购票人**：从账号读取常用购票人，按顺序勾选；需要实名的票档会要求人数与购买数量一致。
-- **导出 / 导入配置**：在「活动与票档」页把当前活动、票档、数量、购票人 ID 与开售/重试
-  设置导出为 JSON；在「开始抢票」页导入后自动回填全部字段，方便备份或换机使用。
-  配置不包含登录 Cookie/token，但包含购票人 ID。
-- **开售定时**：自动填入票档开售时间（按北京时间 UTC+8 解释），也可手动修改；支持取消
-  开售等待直接运行。
-- **两种下单节奏**：
-  - **开售瞬间直接下单重试**：到达开售时间后直接提交订单，适合已知准确开售时间的热门票。
-  - **先查余票再下单**：取消勾选后持续刷新票档，检测到余票足够才提交，适合蹲回流票。
-- **签名下单**：复现 CPP 网页端的请求签名，支持微信支付与支付宝两种渠道。
-- **支付信息**：下单成功后生成支付页面（当前 Web 流程为 H5 链接）；微信支付同时生成二维码，
-  可在界面中点击「打开支付页面」用默认浏览器打开。**不会自动扣款。**
-- **避免重复订单**：下单请求若发生读超时、连接中断或服务端 5xx，会停止重试并提示先到
-  「我的票单 → 待付款」核实，而不是盲目重发。
-- **本机隐私**：Cookie、账号状态、设置、二维码和付款页面只保存在本机数据目录；
-  不会上传到第三方服务。
+## 最快上手（命令行，推荐）
 
-## 快速开始
-
-### 直接下载桌面版
-
-在仓库的 **Releases** 页面下载对应平台压缩包（需由 CI 构建生成）：
-
-| 平台 | 文件 |
-| --- | --- |
-| macOS Apple Silicon | `cpp-ticket-macos-arm64.zip` |
-| macOS Intel | `cpp-ticket-macos-x64.zip` |
-| Windows x64 | `cpp-ticket-windows-x64.zip` |
-
-- macOS：解压后把 `CppTicket.app` 拖入“应用程序”。未签名应用首次打开如被拦截，
-  请右键选择“打开”，或在“系统设置 → 隐私与安全性”中允许。
-- Windows：解压后运行 `CppTicket.exe`。如被 SmartScreen 拦截，可选择“更多信息 → 仍要运行”。
-- 启动后会自动打开本地页面 `http://127.0.0.1:17880`。程序不会上传登录态到任何第三方服务。
-
-更详细的平台、数据目录和从源码构建说明见 [PLATFORMS.md](PLATFORMS.md)。
-
-### 从源码运行（macOS / Windows）
-
-需要 Python 3.11 或 3.12。
+在本目录执行：
 
 ```bash
-# macOS / Linux
+# 第一次使用：导入自己的抓包并做只读校验（本机已导入过则跳过）
+./cpp-app import-har "/path/to/Stream-导出.har"
+
+# 只读检查：账号、当前票档（默认活动 7454 = COMICUP 33）
+./cpp-app status
+./cpp-app tickets --event 7454
+./cpp-app purchasers          # 仅在本机终端显示常用购票人，勿截图分享
+
+# 交互向导：依次选择票档、数量、实名购票人、开售时间、模式与间隔
+./cpp-app prepare
+
+# 只读预检；不会提交订单
+./cpp-app preflight
+
+# 演练：只显示配置，不联网下单
+./cpp-app run
+
+# 到确认无误、准备开抢时才加 --live；它会真实提交订单并可能占用购买额度
+./cpp-app run --live
+```
+
+也可以用参数非交互准备（把 `<购票人ID>` 换成本人账号里的 ID）：
+
+```bash
+./cpp-app prepare \
+  --event 7454 --ticket 6525 --count 1 --buyer-id '<购票人ID>' \
+  --start '2026-12-24 20:00:00' --mode submit --interval-ms 500 --duration-minutes 15
+```
+
+- `submit`：到点直接提交订单，适合已知准确开售时间的预售。
+- `stock`：先低频轮询票档，余票足够才提交，适合回流/捡漏；默认间隔 1500ms。
+- 配置中含购票人 ID，保存在本机数据目录（默认 `~/.cpp-ticket/app_config.json`，权限 `0600`），
+  不包含 Cookie/token，但也不要上传或分享。
+- 本机数据目录可用环境变量 `CPP_TICKET_DATA_DIR` 改到自己的私有目录。
+
+详细操作、今晚/明晚的时间处理、支付步骤和排错见 **[App 模式操作手册](docs/APP_MODE.md)**。
+协议与证据边界见 **[接口说明](docs/API.md)**。
+
+## 原桌面界面（也已切到原生 App 下单）
+
+```bash
+.venv/bin/python main.py ui
+# 或指定端口：.venv/bin/python main.py ui --port 17880
+```
+
+- 打开 `http://127.0.0.1:17880`，界面中的活动、票档、购票人和下单操作现由 `AppCppClient` 执行。
+- 支付方式固定为原生 App 的支付宝下单；成功后请到手机官方 CPP App 付款。
+- 界面里的密码/短信/Cookie 登录仍走原账号接口；**最稳妥的是先在终端 `./cpp-app import-har <抓包>`**，
+  让原生网关所需的设备 Cookie 一并导入。若界面登录后原生接口校验失败，请用命令行导入抓包，不要反复提交订单。
+- 原网页 H5 下单实现保留在 `CppClient` 中，仅用于兼容旧测试/对照，不再是本分支的默认下单路径。
+
+## 首次从源码安装
+
+需要 Python 3.11 或 3.12（当前目录已带有可用的项目虚拟环境 `.venv`）。
+
+```bash
 python3.12 -m venv .venv
 .venv/bin/python -m pip install -e .
-.venv/bin/python main.py ui
-```
-
-```powershell
-# Windows PowerShell
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e .
-.\.venv\Scripts\python.exe main.py ui
-```
-
-也可以安装命令行入口：
-
-```bash
-.venv/bin/pip install -e .
-.venv/bin/cppt ui
-```
-
-常用参数：
-
-```text
-cppt ui --port 17880          # 指定端口
-cppt ui --no-browser          # 不自动打开浏览器
-cppt ui --host 127.0.0.1      # 默认只监听本机
-cppt --version
-```
-
-## 使用步骤
-
-1. **登录**：在「账号登录」使用账号密码或短信验证码登录；如果登录/下单触发人机验证，
-   可在浏览器打开 [CPP 登录页](https://cp.allcpp.cn/#/login/main) 登录后，从开发者工具
-   复制 Cookie（至少包含 `token` 和 `JSESSIONID`）导入。也可以在 CPP App 中完成验证后，
-   在浏览器中复制 Cookie。
-2. **加载活动**：在「活动与票档」粘贴活动链接或 ID。例如 CP33 的活动 ID 为 `7454`。
-   点击「加载活动与票档」，页面会显示活动、票档与余票。
-3. **选择票档与购票人**：选择票档和数量，点击「刷新购票人」并勾选实名购票人。
-   需要实名的票档，勾选人数必须等于购票数量；开售后通常不能更换观演人。
-   确认后可在本页底部点击「导出当前配置（JSON）」保存一份配置。
-4. **开始抢票**：确认自动填入的开售时间、重试间隔、最长运行时间与支付方式，点击
-   「开始抢票」。也可以在本页顶部导入之前导出的 JSON 配置，导入后请先核对概要再开始。
-5. **支付**：成功后界面显示订单号与支付信息。点击「打开支付页面」完成支付；
-   微信支付同时显示二维码。**请尽快付款，订单与支付页都有时效。**
-
-## 抢票前必须确认
-
-- 账号已完成 CPP 要求的**答题**、实名认证等步骤；本工具会在运行时读取账号状态，若账号仍
-  需要答题会直接停止。
-- 已在 CPP 官网/App 的「购票人管理」中添加好常用购票人；本工具不会修改实名资料。
-- 支持微信和支付宝支付；不处理选座、优惠券、拼团、定金预售、加购赠品等非标准流程。
-- 只支持单个活动、单个票档、单任务。需要同时抢多个票档时请分别设置运行。
-- 如使用代理，请自行确保网络与证书正常；工具本身不提供代理池或绕风控能力。
-
-## 当前限制
-
-- **不破解验证码**：平台要求人机校验/滑块/答题时会停止并提示人工处理。
-- **不自动付款**：支付码/付款页面可能因渠道、风控或订单状态生成失败；订单仍可能已创建，
-  请立即到 CPP 订单页核实。
-- 下单请求结果不确定时会停止重试，避免重复订单；这时需要人工确认。
-- 接口来自 CPP 网页端逆向整理，平台更新后可能需要调整。详见 [docs/API.md](docs/API.md)。
-- 请理性设置重试间隔。默认 `800ms`，可在 `250ms` 到 `5000ms` 之间调整；更快的频率不会
-  保证更高成功率，反而更容易触发限流。
-
-## 开发与测试
-
-```bash
-.venv/bin/python -m pip install -e . pytest ruff
 .venv/bin/python -m pytest tests -q
 .venv/bin/ruff check .
 ```
 
-测试覆盖：请求签名、事件链接解析、模型/时间解析、登录与下单请求（使用 mock 会话）、
-Cookie/登录态导入导出、定时/回流/失败重试与“结果不确定时停止”的安全逻辑；不依赖真实账号。
+本项目依赖包含 `brotli`，因为抓包中的 App 请求声明 `Accept-Encoding: gzip, deflate, br`，响应也确实使用 Brotli 压缩。
 
-### 自行打包
+## 重要边界与风险
 
-GitHub Actions 的 `Build desktop apps` 工作流会在 push `v*` tag 或手动触发时构建 Windows x64、
-macOS arm64、macOS x64 三个发行包，并上传为 Actions artifact；带 tag 时自动创建 GitHub Release。
-本地 macOS 可执行：
+- **没有在真实开售中执行真实下单**：新增客户端只对真实接口做了只读验证；下单请求的正确性来自
+  RanaRun 公开实现，以及公开 CP33 套件 `zzy2670/CP33-CPP-Helper` 内置 RanaRun 的 2026-12-17 交接记录，
+  并用模拟服务器做了单元测试。平台随时可能更新签名或校验，
+  首次真实使用仍存在失败/协议变更风险，不能保证锁单成功。
+- 原生 App 下单目前只实现支付宝通道（`ali.do`）；微信、自动付款、优惠券、选座、拼团、加购等不在范围内。
+- 同一活动/票档只跑一个单任务，不要在多个终端或界面重复启动；下单结果不确定时不要重跑，先查官方 App 的待付款。
+- 订单/支付链接有时效，请开售后留在手机官方 App 前，收到成功提示立即核对并付款。
+- 登录态、设备配置、配置和支付信息只保存在本机，不应提交到 Git 或发给别人；抓包本身含账号凭据，用完建议妥善删除。
+
+## 开发与测试
 
 ```bash
-.venv/bin/pip install "pyinstaller~=6.20.0"
-.venv/bin/pyinstaller main.spec
+.venv/bin/python -m pytest tests -q   # 122 项，覆盖原 Web 逻辑与新增 App 签名/客户端/HAR/CLI/安全分支
+.venv/bin/ruff check .
+.venv/bin/ruff format --check cpp_ticket tests main.py app_cmd/ticker.py
 ```
 
-## 项目结构
+测试不访问真实账号、不提交真实订单：签名使用参考实现向量，HTTP 使用 FakeSession，CLI 用 FakeAppClient，
+预检/演练不会调用下单。真实只读联调与下单安全分支见操作手册。
+
+## 项目结构（本分支新增/变更）
 
 ```text
-main.py                    CLI 入口（默认 ui）
-app_cmd/ticker.py          Gradio 界面与事件处理
-cpp_ticket/client.py       AllCPP HTTP 客户端、登录、票档与下单
-cpp_ticket/signing.py      购票请求签名与 nonce 生成
-cpp_ticket/runner.py       开售定时、余票监控、重试与支付文件
-cpp_ticket/store.py        本机登录态/设置保存、Cookie 解析
-cpp_ticket/portable.py     抢票配置导出（JSON）
-cpp_ticket/models.py       数据模型
-cpp_ticket/parsing.py      活动链接与 ID 解析
-assets/                    界面样式与图标
-docs/API.md                接口与逆向说明
-tests/                     单元测试
+cpp-app                     原生 App 命令行入口包装脚本
+cpp_ticket/app_signing.py   App 毫秒时间戳 / 5 位 nonce / 反转大写 MD5 签名
+cpp_ticket/app_protocol.py  iOS 设备头配置模型与抓包默认值
+cpp_ticket/app_client.py    原生 App 客户端：事件、票档、下单、支付宝 orderInfo
+cpp_ticket/har_import.py    Stream HAR 安全导入（只选最新已登录 allcpp 请求）
+cpp_ticket/app_cli.py       import-har / status / tickets / purchasers / prepare / preflight / run
+cpp_ticket/runner.py        保留等待、轮询、防重复下单；新增私有支付交接与指数退避
+cpp_ticket/store.py         私有凭据/设备配置/JSON 写入
+docs/APP_MODE.md            今晚/明晚开票操作手册
+tests/test_app_*.py         新增签名、客户端、CLI 测试
 ```
 
 ## 致谢与许可
 
-- 上游 B 站项目：[biliTickerBuy](https://github.com/mikumifa/biliTickerBuy)
-- 本项目的直接历史来源：`b_ticket`（macOS 适配版）与 `xiaomang-ticket`
-- 支付二维码由 [qrcode](https://github.com/lincolnloop/python-qrcode) 生成
-- 许可证：[PolyForm Noncommercial License 1.0.0](LICENSE)，请保留原许可与版权声明
+- 上游项目：[mengmengjiang1999/cpp-ticket](https://github.com/mengmengjiang1999/cpp-ticket)
+- 原生 App 签名与下单协议参考：[miaowuawa/RanaRun](https://github.com/miaowuawa/RanaRun)；未复制其支付转换私钥/模块
+- 更早的界面与打包思路来源：`biliTickerBuy`、`b_ticket`、`xiaomang-ticket`
+- 许可证：[PolyForm Noncommercial License 1.0.0](LICENSE)；请保留原许可、版权和致谢
 
-本项目与 AllCPP / 无差别同人站、COMICUP 官方无关联。平台名称、接口与页面内容的相关权利
-归其各自权利人所有。
+本项目与 AllCPP / 无差别同人站、COMICUP 官方无关联。平台名称、接口与页面内容的相关权利归其各自权利人所有。

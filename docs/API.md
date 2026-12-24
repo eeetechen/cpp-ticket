@@ -1,8 +1,112 @@
-# AllCPP 网页端接口说明（非官方整理）
+# AllCPP 接口说明（原生 App 默认，网页端保留作对照）
 
-本文记录 `cpp-ticket` 用到的 AllCPP 网页端接口，方便维护。接口来自公开网页/公开 SPA
-打包文件的只读分析，**可能随平台更新而变化**。请勿用于绕过验证码、设备指纹、访问控制，
-也不要对平台进行高频压力测试。
+本文记录 `cpp-ticket` 用到的 AllCPP 接口，方便维护。**当前分支默认使用原生 iOS App 协议**；
+文末保留原网页端 H5 接口作历史对照。原生协议来自本人 Stream 抓包的只读分析以及 RanaRun 的公开研究，
+**可能随平台更新而变化**。请勿用于绕过验证码、设备指纹、访问控制，也不要对平台进行高频压力测试。
+
+## 原生 App 协议（当前默认路径）
+
+### 证据与边界
+
+- `2026-12-24` 的 Stream 抓包为 iOS App `3.27.8`、设备 `27.0.1`，包含已登录账号信息、原生活动详情、票档、
+  常用购票人和请求头/ Cookie，**不包含实际下单请求**。
+- `GET /rest/my`、`GET /api/event/getEventMainDetail.do`、`GET /allcpp/ticket/getTicketTypeList.do`、
+  `GET /allcpp/user/purchaser/getList.do` 已用导入会话真实只读验证。
+- 下单 endpoint、签名算法、JSON 请求体和 `result.orderInfo` 来自 [RanaRun](https://github.com/miaowuawa/RanaRun)
+  的 `utils/signer/gen.py`、`utils/ticket/purchase.py`、`utils/urls.py`，并与公开 CP33 套件
+  `zzy2670/CP33-CPP-Helper` 内置 RanaRun 的 2026-12-17 实战交接记录交叉核对；
+  **本项目没有对真实账号发过下单请求**。真实开售先用测试/只读预检验证，任何协议变更都可能使锁单失败。
+
+### 认证与设备头
+
+登录 Cookie 在 `.allcpp.cn` 域共享，核心是 `token` 和 `JSESSIONID`，并保留 App 匿名设备 Cookie
+（抓包中为 `JALKSJFJASKDFJKALSJDFLJSF`）以及网关 Cookie（`acw_tc`、`cdn_sec_tc`）。
+抓包请求的 `token` 值带双引号发送（值中含 `+`、`/`、`=`），HAR 导入器保留原始引号与值，不自行解码/重编码。
+
+原生 App 请求头（抓包值，`cpp_ticket/app_protocol.py` 提供默认值与 HAR 覆盖）：
+
+```text
+appVersion: 3.27.8
+equipmentType: 0
+deviceVersion: 27.0.1
+deviceSpec: iOS
+mobileSource: iOS
+appHeader: mobile
+User-Agent: CPP/3.27.8 (iPhone; iOS 27.0.1; Scale/3.00)
+Accept: */*
+Accept-Language: zh-Hans-CN;q=1
+Accept-Encoding: gzip, deflate, br
+Connection: keep-alive
+```
+
+不发送网页 SPA 的 `Origin`、`Referer`、`Sec-Fetch-*` 或 `ErrorWrap`。下单 POST 显式带
+`Content-Type: application/json`。本项目仅重放本人账号的普通请求签名，**不会伪造设备证明或绕过任何校验**。
+
+### 只读接口
+
+```http
+GET https://user.allcpp.cn/rest/my
+GET https://www.allcpp.cn/api/event/getEventMainDetail.do?eventmainid=7454
+GET https://www.allcpp.cn/allcpp/ticket/getTicketTypeList.do?eventMainId=7454
+GET https://www.allcpp.cn/allcpp/user/purchaser/getList.do
+```
+
+与原网页接口的差异：原生活动详情路径是 `/api/event/getEventMainDetail.do`，参数全小写 `eventmainid`；
+票档与购票人路径沿用原路径但携带 App 头/Cookie。已登录的原生票档响应为 `{ticketMain, ticketTypeList}`，
+购票人响应为数组，字段与原模型兼容。
+
+### 原生支付宝下单（参考实现路径，未真实下单验证）
+
+```http
+POST https://www.allcpp.cn/api/ticket/pay/ali.do
+Content-Type: application/json
+
+{
+  "timeStamp": "<13 位 Unix 毫秒时间戳字符串>",
+  "nonce": "<5 位大写字母，字母表 ABCDEFGHJKMNPQRSTWXYZ>",
+  "sign": "<32 位小写 MD5 hex>",
+  "ticketTypeId": "6525",
+  "count": 1,
+  "purchaserIds": "<逗号分隔的实名购票人 ID；无实名可为空字符串>"
+}
+```
+
+每次提交生成新 nonce 与毫秒时间戳，签名为：
+
+```text
+raw = "cpp2C0T2y5u0m7a2d9l" + timeStamp + nonce + ticketTypeId + "mKSEDLushKSIJSISHMNFEDNSUYQEAVJSfwp"
+sign = md5( raw[::-1].upper() )  # 先整体反转再转大写，UTF-8 编码，hex 小写
+```
+
+签名代码见 `cpp_ticket/app_signing.py`，测试向量与 RanaRun `generate_signature` 一致。
+成功响应参考形状（字段名以当时平台为准）：
+
+```json
+{
+  "isSuccess": true,
+  "message": "success",
+  "result": {
+    "orderInfo": "Alipay SDK orderInfo 字符串（支付材料，勿公开）",
+    "orderId": 123456
+  }
+}
+```
+
+`orderInfo` 是支付材料，客户端放在 `OrderReceipt.pay_payload`（`repr` 隐藏）并在成功时保存到本机
+`pay/app_order_*.json`（权限 0600），**不打印，不自动付款，不内置第三方的支付链接转换私钥/脚本**。
+请立刻打开官方 CPP App「我的票单 → 待付款」核对并付款。
+
+### 错误、限流与防重复
+
+- `isSuccess: false` 且 `message` 明确：库存不足/余票不足等可隔间隔重试；尚未开售/开票时间未到可重试；
+  “拥挤/通道拥挤/频繁/稍后再试”按限流处理；限购、已购买、重复、订单已存在停止；答题/人机校验/账号异常停止。
+- HTTP 403 且为通道拥堵/限流语义时按限流退避，不应误判为登录失效；HTTP 401 或普通 403 仍按认证/风控失败。
+- HTTP 5xx、读超时、连接中断、非 JSON/HTML 且无法确认、200 但缺少明确 `isSuccess` 及订单证据：均视为
+  **结果不确定**，立即停止，不重发；用户必须到官方 App「待付款」核实。
+- `TicketRunner` 对限流采用 2 → 4 → 8 → 16 → 30 秒指数退避（封顶 30 秒）；`stock` 模式低频轮询余票。
+  不要通过多进程/多账号叠加绕过限流。
+
+## 原网页端接口（兼容保留）
 
 ## 域名
 
@@ -236,5 +340,7 @@ GET https://www.allcpp.cn/api/tk/getList.do?type=0&sort=0&index=1&size=30
 
 ## 更新记录
 
+- 2026-12-24：新增原生 iOS App 默认客户端、HAR 导入、原生签名/JSON 下单与官方 App 支付交接；
+  只真实只读验证了会话/票档/购票人，下单路径来自 RanaRun 并用 mock 测试。
 - 2026-12-23：整理自当前 CPP Web SPA 的公开打包文件与只读接口探测；当前票档接口在带上
   `ErrorWrap: json` 时可匿名读取。若平台后续修改字段或新增校验，需要同步更新客户端。
