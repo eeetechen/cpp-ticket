@@ -19,6 +19,7 @@ import time
 from datetime import UTC
 from email.utils import parsedate_to_datetime
 from typing import Any
+from urllib.parse import quote
 
 import requests
 from requests import Response, Session
@@ -824,11 +825,15 @@ class CppClient:
             "sign": signed.signature,
         }
         if channel == "wechat":
-            params["payType"] = 0
+            # The current web SPA uses the H5 WeChat channel (payType=1).
+            # payType=0 belonged to the legacy PC route and can be rejected as
+            # "当前渠道暂不支持下单".
+            params["payType"] = 1
             endpoint = "/allcpp/ticket/buyTicketWeixin.do"
         else:
-            params["ticketInfo"] = f"{int(event_id)},{int(count)},{ticket.price * int(count)}"
-            endpoint = "/allcpp/ticket/buyTicketAlipay.do"
+            # Current web SPA uses the WAP Alipay endpoint; result.body is a
+            # payment URL rather than the legacy PC HTML form.
+            endpoint = "/allcpp/ticket/buyTicketAliWapPay.do"
         if ids:
             params["purchaserIds"] = ",".join(ids)
 
@@ -868,13 +873,37 @@ class CppClient:
         # Explicit purchase errors may arrive inside result.message.
         inner_message = str(result.get("message") or result.get("description") or "")
         if inner_message and not (
-            result.get("orderid") or result.get("body") or result.get("code")
+            result.get("orderid")
+            or result.get("mweburl")
+            or result.get("body")
+            or result.get("code")
         ):
             self._raise_for_message(inner_message, code)
         order_id = int(result.get("orderid") or result.get("orderId") or 0)
         code_payload = str(result.get("code") or "")
-        pay_html = str(result.get("body") or "")
-        if not (order_id or code_payload or pay_html):
+        mweburl = str(result.get("mweburl") or result.get("payUrl") or "")
+        body_payload = str(result.get("body") or "")
+        pay_url = ""
+        pay_html = ""
+        if channel == "wechat":
+            if mweburl:
+                pay_url = mweburl
+                if order_id:
+                    redirect = TICKET_ORDER_URL.format(order_id=order_id)
+                    separator = "&" if "?" in pay_url else "?"
+                    pay_url = f"{pay_url}{separator}redirect_url={quote(redirect, safe='')}"
+            elif body_payload.startswith(("http://", "https://")):
+                pay_url = body_payload
+            elif body_payload:
+                pay_html = body_payload
+        else:
+            if body_payload.startswith(("http://", "https://")):
+                pay_url = body_payload
+            elif body_payload:
+                pay_html = body_payload
+            if not pay_url and mweburl:
+                pay_url = mweburl
+        if not (order_id or code_payload or pay_url or pay_html):
             if message:
                 self._raise_for_message(message, code)
             raise CppProtocolError("下单响应不完整", uncertain=True)
@@ -882,6 +911,7 @@ class CppClient:
             channel=channel,
             order_id=order_id,
             order_code=code_payload,
+            pay_url=pay_url,
             pay_html=pay_html,
             message=message or str(result.get("msg") or ""),
             raw=dict(result),

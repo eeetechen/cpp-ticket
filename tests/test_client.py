@@ -171,7 +171,7 @@ def test_wechat_purchase_signs_request():
     params = call["params"]
     assert params["ticketTypeId"] == 6525
     assert params["count"] == 2
-    assert params["payType"] == 0
+    assert params["payType"] == 1
     assert params["purchaserIds"] == "11,12"
     assert "ticketInfo" not in params
     assert params["sign"] == sign_ticket(6525, params["timeStamp"], params["nonce"])
@@ -179,7 +179,35 @@ def test_wechat_purchase_signs_request():
     assert call["cookies"]["token"] == "tok"
 
 
-def test_alipay_purchase_includes_ticket_info():
+def test_wechat_purchase_parses_h5_payment_url():
+    fake = FakeSession(
+        [
+            make_response(
+                {
+                    "isSuccess": True,
+                    "result": {
+                        "orderid": 321,
+                        "mweburl": "https://pay.example/wechat?token=abc",
+                    },
+                }
+            )
+        ]
+    )
+    client = CppClient(logged_in_credentials(), session=fake)
+    ticket = TicketType.from_api(ticket_payload()["ticketTypeList"][0])
+    receipt = client.purchase(
+        ticket,
+        event_id=7454,
+        count=1,
+        purchaser_ids=[11],
+        channel="wechat",
+    )
+    assert receipt.order_id == 321
+    assert receipt.pay_url.startswith("https://pay.example/wechat?token=abc")
+    assert "redirect_url=" in receipt.pay_url
+
+
+def test_alipay_purchase_uses_wap_endpoint_and_url():
     fake = FakeSession(
         [
             make_response(
@@ -187,7 +215,7 @@ def test_alipay_purchase_includes_ticket_info():
                     "isSuccess": True,
                     "result": {
                         "orderid": 99,
-                        "body": "<form action='https://alipay.example/pay'></form>",
+                        "body": "https://alipay.example/wap/pay?order=99",
                     },
                 }
             )
@@ -203,10 +231,10 @@ def test_alipay_purchase_includes_ticket_info():
         channel="alipay",
     )
     assert receipt.order_id == 99
-    assert receipt.pay_html.startswith("<form")
+    assert receipt.pay_url == "https://alipay.example/wap/pay?order=99"
     call = fake.calls[0]
-    assert call["url"].endswith("/allcpp/ticket/buyTicketAlipay.do")
-    assert call["params"]["ticketInfo"] == "7454,2,21600"
+    assert call["url"].endswith("/allcpp/ticket/buyTicketAliWapPay.do")
+    assert "ticketInfo" not in call["params"]
     assert "payType" not in call["params"]
 
 

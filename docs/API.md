@@ -157,7 +157,7 @@ ABCDEFGHJKMNPQRSTWXYZabcdefhijkmnprstwxyz2345678
 
 `cpp_ticket/signing.py` 中包含实现与测试向量。
 
-### 微信支付（PC 扫码）
+### 微信支付（当前 Web 流程）
 
 ```http
 POST https://www.allcpp.cn/allcpp/ticket/buyTicketWeixin.do
@@ -166,45 +166,50 @@ POST https://www.allcpp.cn/allcpp/ticket/buyTicketWeixin.do
     &nonce=<nonce>
     &timeStamp=<timestamp>
     &sign=<sign>
-    &payType=0
+    &payType=1
     &purchaserIds=1,2
 ```
 
-`purchaserIds` 用逗号连接；不需要实名时可省略。网页端 POST 的 body 为空。
+当前 `cp.allcpp.cn` Web SPA 的订单页使用 `payType=1`（H5 支付流程），而不是旧 PC 页面的 `payType=0`。
+`payType=0` 的旧接口在 2026-12-23 开售时返回过“当前渠道暂不支持下单”，不要再用作主路径。
+`purchaserIds` 用逗号连接；不需要实名时可省略。POST body 为空。
 
-成功：
+成功响应可能是：
 
 ```json
 {
   "isSuccess": true,
   "result": {
     "orderid": 123456,
-    "code": "weixin://wxpay/bizpayurl?pr=..."
+    "mweburl": "https://pay.example/wechat?..."
   }
 }
 ```
 
-`result.code` 会被前端直接渲染成二维码。本工具把二维码保存为本地 PNG。
+前端会跳转到 `result.mweburl`（并附加 `redirect_url`），退而使用 `result.body`。本工具把
+`mweburl`/URL 形式的 `body` 作为支付链接；若 `result.code` 仍是二维码 payload，也兼容保存为二维码。
+旧的 `result.code`（`weixin://...`）不再作为唯一成功标志。
 
-### 支付宝
+### 支付宝（当前 Web 流程）
 
 ```http
-POST https://www.allcpp.cn/allcpp/ticket/buyTicketAlipay.do
+POST https://www.allcpp.cn/allcpp/ticket/buyTicketAliWapPay.do
     ?ticketTypeId=6525
     &count=1
     &nonce=<nonce>
     &timeStamp=<timestamp>
     &sign=<sign>
-    &ticketInfo=7454,1,10800
     &purchaserIds=1,2
 ```
 
-`ticketInfo` 是 `eventMainId,count,totalPrice` 的逗号拼接，`totalPrice` 单位为分。
-成功时 `result.body` 是网页端会自动提交到支付宝的 HTML 表单。
+当前 Web SPA 使用 `buyTicketAliWapPay`，成功时 `result.body` 是一个支付宝 H5 付款 URL（不再是旧
+`buyTicketAlipay` 返回的自动提交 HTML 表单）。旧接口 `buyTicketAlipay` 仅保留在旧 PC 页面代码里。
+`ticketInfo` 参数属于旧 PC 流程，当前 WAP 接口不使用。
 
 ### 错误/风控响应
 
-- `isSuccess: false` 且带 `message`：显式拒绝。常见消息包括“库存不足”“尚未开售”“限购”“请完成人机校验”。
+- `isSuccess: false` 且带 `message`：显式拒绝。常见消息包括“库存不足”“尚未开售”“限购”“请完成人机校验”“通道拥挤，请稍后再试”。
+- “当前渠道暂不支持下单”可能是开售瞬间旧 PC 渠道/未就绪的瞬态错误，不应作为永久终止；当前工具会继续重试。
 - HTTP 302/重定向到 `/login` 或返回登录 HTML：登录态失效。
 - HTTP 500 且带 JSON：本工具在下单流程中将其视为**结果不确定**，停止重试，避免重复订单。
 - 网络读超时/连接中断：同样视为结果不确定。

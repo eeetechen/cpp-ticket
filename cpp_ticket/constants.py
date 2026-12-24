@@ -87,7 +87,10 @@ LIMIT_HINTS = (
 
 TERMINAL_MESSAGE_HINTS = (
     "活动已结束",
-    "不支持",
+    "不支持购买",
+    "不支持该票",
+    "不支持此票",
+    "不支持退",
     "参数错误",
     "实名信息",
     "观演人",
@@ -97,7 +100,7 @@ TERMINAL_MESSAGE_HINTS = (
 )
 
 PAY_CHANNELS = {
-    "wechat": "微信支付（扫码）",
+    "wechat": "微信支付（H5/扫码）",
     "alipay": "支付宝",
 }
 

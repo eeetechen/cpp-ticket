@@ -409,6 +409,7 @@ class OrderReceipt:
     channel: str
     order_id: int = 0
     order_code: str = ""
+    pay_url: str = ""
     pay_html: str = ""
     message: str = ""
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
@@ -506,6 +507,7 @@ class RunResult:
     message: str = ""
     order: OrderReceipt | None = None
     qr_path: str = ""
+    pay_url: str = ""
     pay_html_path: str = ""
     elapsed_seconds: float = 0.0
     attempts: int = 0

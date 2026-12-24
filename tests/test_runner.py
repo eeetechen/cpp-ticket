@@ -169,6 +169,19 @@ def test_generic_api_error_retries(tmp_path):
     assert result.attempts == 2
 
 
+def test_channel_not_supported_at_open_is_retried(tmp_path):
+    client = FakeClient(
+        purchase_side_effects=[
+            CppApiError("当前渠道暂不支持下单"),
+            OrderReceipt(channel="wechat", order_id=1006, order_code="weixin://pay"),
+        ]
+    )
+    result, _ = run_ticket(client, run_config(), tmp_path)
+    assert result.success is True
+    assert result.attempts == 2
+    assert client.attempts == 2
+
+
 def test_challenge_stops(tmp_path):
     client = FakeClient(purchase_side_effects=[CppChallengeError("请完成人机校验")])
     result, _ = run_ticket(client, run_config(), tmp_path)

@@ -871,9 +871,12 @@ def _result_html(result: RunResult | None) -> str:
     if order and order.order_id:
         lines.append(f"<div>订单号：<code>{_e(order.order_id)}</code></div>")
     if order and order.channel == "wechat":
-        lines.append("<div>请使用微信扫描下方二维码完成支付；二维码有时效。</div>")
+        lines.append(
+            "<div>请点击下方「打开支付页面」；如果已生成二维码，也可以用微信扫码支付。"
+            "支付页和二维码有时效。</div>"
+        )
     elif order and order.channel == "alipay":
-        lines.append("<div>请点击下方按钮打开支付宝付款页面并完成支付。</div>")
+        lines.append("<div>请点击下方「打开支付页面」完成支付。</div>")
     if order:
         lines.append(f"<div>支付方式：{_e(PAY_CHANNELS.get(order.channel, order.channel))}</div>")
     lines.append(
@@ -893,7 +896,7 @@ def _poll_run() -> tuple[str, str, str, Any, Any, Any]:
     if result and result.success:
         if result.qr_path and Path(result.qr_path).is_file():
             qr_image = gr.update(value=result.qr_path, visible=True)
-        if result.pay_html_path and Path(result.pay_html_path).is_file():
+        if result.pay_url or (result.pay_html_path and Path(result.pay_html_path).is_file()):
             pay_button = gr.update(visible=True)
         if result.order_id:
             order_button = gr.update(visible=True)
@@ -909,17 +912,20 @@ def _poll_run() -> tuple[str, str, str, Any, Any, Any]:
 
 def _open_pay_page() -> str:
     result = RUNNER.snapshot().result
-    if not result or not result.pay_html_path:
+    if not result or not (result.pay_url or result.pay_html_path):
         return (
-            "⚠️ 当前没有可打开的支付宝付款页面。"
-            "支付宝付款页只会在**本轮用支付宝成功下单后**生成；"
+            "⚠️ 当前没有可打开的支付页面。"
+            "支付页只会在**本轮成功下单后**生成；"
             "如果你已经下过单，请到 CPP「我的票单」继续支付。"
         )
+    if result.pay_url:
+        webbrowser.open(result.pay_url)
+        return "已尝试用默认浏览器打开支付页面；如果没有弹出，请到 CPP「我的票单」继续支付。"
     path = Path(result.pay_html_path)
     if not path.is_file():
         return "⚠️ 付款页文件不存在，可能已过期；请到 CPP「我的票单」继续支付。"
     webbrowser.open(path.resolve().as_uri())
-    return "已尝试用默认浏览器打开支付宝付款页面；如果没有弹出，请到 CPP「我的票单」继续支付。"
+    return "已尝试用默认浏览器打开支付页面；如果没有弹出，请到 CPP「我的票单」继续支付。"
 
 
 def _open_order_page() -> str:
@@ -965,8 +971,8 @@ def _guide_markdown() -> str:
 4. **开始抢票**：确认开售时间（自动从票档信息填入，按北京时间 UTC+8 解释），
    选择支付方式后点击「开始抢票」。也可以在「开始抢票」页顶部导入之前导出的 JSON 配置，
    导入后先核对概要，再点击开始。
-5. **支付**：成功后界面会显示订单号与支付信息。微信支付会生成二维码；支付宝会生成
-   本地付款页面，点击按钮打开。**本工具不会自动付款。**
+5. **支付**：成功后界面会显示订单号与支付信息。微信支付会生成支付页面/二维码；支付宝会生成
+   支付页面，点击「打开支付页面」按钮打开。**本工具不会自动付款。**
 
 ## 两种运行方式
 
@@ -1228,7 +1234,7 @@ def ui_cmd(
                         payment_channel_input = gr.Radio(
                             label="支付方式",
                             choices=[
-                                ("微信支付（扫码）", "wechat"),
+                                ("微信支付（H5/扫码）", "wechat"),
                                 ("支付宝", "alipay"),
                             ],
                             value=initial_channel if initial_channel in PAY_CHANNELS else "wechat",
@@ -1268,7 +1274,7 @@ def ui_cmd(
                         elem_classes="cpp-qr",
                     )
                     open_pay_button = gr.Button(
-                        "打开支付宝付款页面",
+                        "打开支付页面",
                         variant="primary",
                         visible=False,
                         elem_classes="cpp-primary-btn",
@@ -1279,8 +1285,7 @@ def ui_cmd(
                         visible=False,
                     )
                 payment_feedback = gr.Markdown(
-                    "支付宝付款页只会在**本轮用支付宝下单成功后**生成；"
-                    "旧订单请使用 CPP「我的票单」。"
+                    "支付页只会在**本轮成功下单后**生成；旧订单请使用 CPP「我的票单」。"
                 )
                 with gr.Column(elem_classes=["cpp-panel"]):
                     gr.Markdown("### 运行日志")

@@ -153,6 +153,7 @@ class TicketRunner:
         *,
         order: OrderReceipt | None = None,
         qr_path: str = "",
+        pay_url: str = "",
         pay_html_path: str = "",
         uncertain: bool = False,
     ) -> RunResult:
@@ -162,6 +163,7 @@ class TicketRunner:
             message=message,
             order=order,
             qr_path=qr_path,
+            pay_url=pay_url,
             pay_html_path=pay_html_path,
             elapsed_seconds=time.monotonic() - started,
             attempts=self._attempts,
@@ -311,9 +313,9 @@ class TicketRunner:
                 continue
 
             qr_path, pay_html_path = self._prepare_payment(receipt)
-            if receipt.channel == "wechat" and receipt.order_code:
+            if receipt.channel == "wechat" and (receipt.order_code or receipt.pay_url):
                 self._log("下单成功，已生成微信支付二维码")
-            elif receipt.channel == "alipay" and receipt.pay_html:
+            elif receipt.channel == "alipay" and (receipt.pay_html or receipt.pay_url):
                 self._log("下单成功，已生成支付宝付款页面")
             else:
                 self._log("下单成功")
@@ -327,6 +329,7 @@ class TicketRunner:
                 started,
                 order=receipt,
                 qr_path=qr_path,
+                pay_url=receipt.pay_url,
                 pay_html_path=pay_html_path,
             )
 
@@ -390,11 +393,14 @@ class TicketRunner:
         pay_html_path = ""
         try:
             self.store.pay_dir.mkdir(parents=True, exist_ok=True)
-            if receipt.channel == "wechat" and receipt.order_code:
+            qr_payload = receipt.order_code or (
+                receipt.pay_url if receipt.channel == "wechat" else ""
+            )
+            if qr_payload:
                 target = self.store.pay_dir / f"wechat_{receipt.order_id or int(time.time())}.png"
-                qrcode.make(receipt.order_code).save(target)
+                qrcode.make(qr_payload).save(target)
                 qr_path = str(target)
-            elif receipt.channel == "alipay" and receipt.pay_html:
+            if receipt.pay_html:
                 target = self.store.pay_dir / f"alipay_{receipt.order_id or int(time.time())}.html"
                 target.write_text(receipt.pay_html, encoding="utf-8")
                 pay_html_path = str(target)

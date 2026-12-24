@@ -175,8 +175,8 @@ def test_open_pay_page_without_any_result_returns_inline_hint(monkeypatch):
 
     monkeypatch.setattr(ticker, "RUNNER", RunManager(CredentialStore()))
     message = ticker._open_pay_page()
-    assert "当前没有可打开的支付宝付款页面" in message
-    assert "本轮用支付宝成功下单后" in message
+    assert "当前没有可打开的支付页面" in message
+    assert "本轮成功下单后" in message
 
 
 def test_clear_payment_ui_hides_previous_payment_artifacts():
